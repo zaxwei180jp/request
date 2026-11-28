@@ -182,6 +182,26 @@ body{font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',sans-serif;backgrou
 .d-big-input{font-size:22px;font-weight:700;color:var(--purple)}
 .ddel{padding:0 16px 30px}
 .btn-del{width:100%;background:#EFE4E3;border:.5px solid #E8CFCC;border-radius:var(--rs);padding:15px;font-size:16px;cursor:pointer;color:#9A6B6B;font-weight:600;display:flex;align-items:center;justify-content:center;gap:8px}
+
+/* 匯出未付款清單 */
+.exp-bar{margin:0 16px 10px;display:flex}
+.exp-btn{flex:1;display:flex;align-items:center;justify-content:center;gap:8px;height:44px;border-radius:12px;border:1px dashed var(--purple);background:var(--pl);color:var(--purple);font-size:15px;font-weight:700;cursor:pointer}
+.exp-btn:active{opacity:.75}
+.exp-x{background:var(--bg2);border:none;border-radius:50%;width:32px;height:32px;font-size:15px;color:var(--muted);cursor:pointer}
+.exp-body{padding:0 20px}
+.exp-meta{font-size:13px;color:var(--muted);margin-bottom:10px;line-height:1.6}
+.exp-tbl{width:100%;border-collapse:collapse;font-size:14px;font-variant-numeric:tabular-nums}
+.exp-tbl th{font-size:12px;color:var(--muted);font-weight:600;text-align:left;padding:8px 6px;border-bottom:1px solid var(--border2);white-space:nowrap}
+.exp-tbl td{padding:9px 6px;border-bottom:.5px solid var(--border);vertical-align:top}
+.exp-tbl .n{text-align:right;white-space:nowrap}
+.exp-tbl .sn{color:var(--muted);width:28px}
+.exp-tbl tfoot td{font-weight:700;border-bottom:none;border-top:1px solid var(--border2)}
+.exp-acts{display:grid;grid-template-columns:1fr 1fr;gap:10px;margin-top:18px}
+.exp-acts button{height:48px;border-radius:12px;border:none;font-size:15px;font-weight:700;cursor:pointer}
+.exp-acts .p{background:var(--purple);color:#fff}
+.exp-acts .s{background:var(--bg2);color:var(--text)}
+.exp-dl{display:flex;align-items:center;justify-content:center;height:48px;margin-top:10px;border-radius:12px;background:var(--purple);color:#fff;font-weight:700;text-decoration:none}
+.exp-warn{font-size:12px;color:var(--red);background:var(--rbg);border-radius:10px;padding:8px 10px;margin-bottom:10px}
 </style>
 <script src="shared.js"></script>
 </head>
@@ -240,7 +260,20 @@ body{font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',sans-serif;backgrou
 <div class="chip-gap"></div>
 </div><!-- /sticky-top -->
 <div class="stats" id="statsBar"></div>
+<div id="exportBar"></div>
 <div class="list" id="list"></div>
+
+<!-- 匯出未付款清單 -->
+<div class="ov" id="expOv" onclick="if(event.target===this)closeExport()">
+  <div class="sheet">
+    <div class="sh-bar"></div>
+    <div class="sh-hdr">
+      <span class="sh-title" id="expTitle">未付款清單</span>
+      <button class="exp-x" onclick="closeExport()" aria-label="關閉">✕</button>
+    </div>
+    <div id="expBody" class="exp-body"></div>
+  </div>
+</div>
 
 <!-- ADD -->
 <div class="ov" id="addOv">
@@ -437,9 +470,9 @@ function clearSearch(){
   renderAll();
 }
 
-function baseFiltered(){
+function baseFiltered(src=records){
   const q=document.getElementById('srchInput').value.toLowerCase();
-  return records.filter(r=>{
+  return src.filter(r=>{
     const mQ=!q||(r.id+r.client+r.name+r.code+r.shop).toLowerCase().includes(q);
     const mB=matchesFilter(statusFilters.buy,r.buy);
     const mP=matchesFilter(statusFilters.pay,r.pay);
@@ -447,8 +480,8 @@ function baseFiltered(){
     return mQ&&mB&&mP&&mS;
   });
 }
-function filtered(){
-  const base=baseFiltered();
+function filtered(src=records){
+  const base=baseFiltered(src);
   return base.filter(r=>{
     if(activeFilter==='buy_未開始') return r.buy==='未開始';
     if(activeFilter==='pay_未付款') return r.pay==='未付款'&&r.buy!=='缺貨'&&r.buy!=='不購買';
@@ -559,7 +592,7 @@ function renderList(){
   else document.getElementById('list').classList.remove('select-mode');
 }
 
-function renderAll(){renderChips();renderStats();renderBatch();renderList();}
+function renderAll(){renderChips();renderStats();renderBatch();renderExportBar();renderList();}
 
 
 
@@ -923,6 +956,175 @@ const BATCH_CFG={
   reload:reloadList,
   rerender:()=>renderList(),
 };
+
+
+// ── 匯出未付款清單 ──
+// 目前有篩選「未付款」時（上方統計的未付款，或「付款:未付款」標籤）才顯示匯出按鈕
+function unpaidFilterOn(){return activeFilter==='pay_未付款'||statusFilters.pay==='未付款';}
+function renderExportBar(){
+  const el=document.getElementById('exportBar');
+  if(!el)return;
+  if(!unpaidFilterOn()){el.innerHTML='';return;}
+  const q=document.getElementById('srchInput').value.trim();
+  el.innerHTML=`<div class="exp-bar"><button class="exp-btn" onclick="openExport()">
+    <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
+    匯出${q?'「'+esc(q)+'」的':''}未付款清單</button></div>`;
+}
+function esc(s){return String(s??'').replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));}
+let _expRows=[];
+function closeExport(){document.getElementById('expOv').classList.remove('open');}
+async function openExport(){
+  showSaving('讀取全部未付款資料…');
+  let all;
+  try{
+    const r=await fetch(API+'?action=req_unpaid'+freshQS('req'));
+    all=await r.json();
+    if(all.error)throw new Error(all.error);
+  }catch(e){hideSaving();toastErr('讀取失敗',e);return;}
+  hideSaving();
+  // 套用畫面上目前的所有篩選（搜尋的委託人、狀態標籤、上方統計卡）
+  const rows=filtered(all).filter(r=>r.pay==='未付款');
+  // 依需求單號由小到大（舊的在前）
+  const num=r=>parseInt(String(r.id).replace(/\D/g,''))||0;
+  rows.sort((a,b)=>num(a)-num(b)||String(a.created).localeCompare(String(b.created)));
+  _expRows=rows;
+  const q=document.getElementById('srchInput').value.trim();
+  const clients=[...new Set(rows.map(r=>r.client).filter(Boolean))];
+  document.getElementById('expTitle').textContent=(clients.length===1?clients[0]+' ':'')+'未付款清單';
+  const sumQ=rows.reduce((s,r)=>s+(Number(r.quote)||0),0);
+  const sumT=rows.reduce((s,r)=>s+(Number(r.twQuote)||0),0);
+  const yen=n=>'¥'+Math.round(n).toLocaleString();
+  const twd=n=>n?'$'+Math.round(n).toLocaleString():'';
+  const warn=!q?'<div class="exp-warn">目前沒有搜尋委託人，清單會包含所有委託人的未付款需求單。</div>':
+    (clients.length>1?`<div class="exp-warn">搜尋「${esc(q)}」符合了 ${clients.length} 位委託人：${esc(clients.join('、'))}</div>`:'');
+  document.getElementById('expBody').innerHTML=rows.length?`
+    ${warn}
+    <div class="exp-meta">共 ${rows.length} 筆 · ${new Date().toLocaleDateString('zh-TW')} 匯出</div>
+    <table class="exp-tbl">
+      <thead><tr><th class="sn">#</th><th>商品名稱</th><th class="n">數量</th><th class="n">報價</th><th class="n">報價台幣</th></tr></thead>
+      <tbody>${rows.map((r,i)=>`<tr><td class="sn">${i+1}</td><td>${esc(r.name)}</td><td class="n">${Number(r.qty)||''}</td><td class="n">${yen(Number(r.quote)||0)}</td><td class="n">${twd(Number(r.twQuote)||0)}</td></tr>`).join('')}</tbody>
+      <tfoot><tr><td></td><td>合計</td><td class="n">${rows.reduce((s,r)=>s+(Number(r.qty)||0),0)}</td><td class="n">${yen(sumQ)}</td><td class="n">${twd(sumT)}</td></tr></tfoot>
+    </table>
+    <div class="exp-acts">
+      <button class="s" onclick="copyExport()">複製文字</button>
+      <button class="p" onclick="imageExport()">存成圖片</button>
+    </div>`:`<div class="exp-meta" style="padding:30px 0;text-align:center">沒有符合的未付款需求單</div>`;
+  document.getElementById('expOv').classList.add('open');
+  requestAnimationFrame(()=>{document.querySelector('#expOv .sheet').scrollTop=0;});
+}
+// 複製成文字（方便貼到 LINE）
+async function copyExport(){
+  const rows=_expRows;
+  const title=document.getElementById('expTitle').textContent;
+  const lines=rows.map((r,i)=>{
+    const tw=Number(r.twQuote)||0;
+    return `${i+1}. ${r.name}\n   數量 ${Number(r.qty)||0}｜報價 ¥${Math.round(Number(r.quote)||0).toLocaleString()}${tw?`｜台幣 $${Math.round(tw).toLocaleString()}`:''}`;
+  });
+  const sumQ=rows.reduce((s,r)=>s+(Number(r.quote)||0),0);
+  const sumT=rows.reduce((s,r)=>s+(Number(r.twQuote)||0),0);
+  const text=`【${title}】共 ${rows.length} 筆\n\n${lines.join('\n')}\n\n合計：¥${Math.round(sumQ).toLocaleString()}${sumT?`｜台幣 $${Math.round(sumT).toLocaleString()}`:''}`;
+  try{await navigator.clipboard.writeText(text);toast('✅ 已複製');}
+  catch(e){
+    const ta=document.createElement('textarea');ta.value=text;document.body.appendChild(ta);ta.select();
+    try{document.execCommand('copy');toast('✅ 已複製');}catch(_){toast('複製失敗');}
+    ta.remove();
+  }
+}
+// ── 存成圖片：用 canvas 畫出清單，手機上可直接分享到 LINE 或存到照片 ──
+function drawExportCanvas(rows,title){
+  const S=3, W=720, PAD=36;                       // 以 720 寬繪製，輸出 3 倍解析度
+  const C={bg:'#F4F1EC',card:'#FCFBF8',text:'#4B4643',muted:'#8C847D',line:'rgba(75,70,67,.12)',purple:'#8B84A3',pl:'#EDEAF1'};
+  const font=(w,sz)=>`${w} ${sz}px -apple-system,BlinkMacSystemFont,"PingFang TC","Hiragino Sans","Noto Sans TC","Microsoft JhengHei",sans-serif`;
+  const cv=document.createElement('canvas'), cx=cv.getContext('2d');
+  // 欄位位置
+  const colSn=PAD+20, colName=PAD+62, colQty=W-PAD-262, colQ=W-PAD-128, colT=W-PAD-20;
+  const nameW=colQty-colName-40;
+  // 商品名稱換行（中文逐字、英文盡量不斷字）
+  cx.font=font(500,22);
+  const wrap=t=>{
+    const out=[];let line='';
+    const tokens=String(t||'').match(/[A-Za-z0-9.,'&\-\/]+\s*|\s+|./gu)||[''];
+    for(const tk of tokens){
+      if(cx.measureText(line+tk).width>nameW&&line){out.push(line.trimEnd());line=tk.trimStart();}
+      else line+=tk;
+      while(cx.measureText(line).width>nameW){let k=line.length;while(k>1&&cx.measureText(line.slice(0,k)).width>nameW)k--;out.push(line.slice(0,k));line=line.slice(k);}
+    }
+    if(line||!out.length)out.push(line);
+    return out;
+  };
+  const LH=32, ROWPAD=16;
+  const items=rows.map(r=>({r,lines:wrap(r.name)}));
+  const headH=150, thH=50, footH=70, bottomH=44;
+  const bodyH=items.reduce((s,it)=>s+it.lines.length*LH+ROWPAD*2,0);
+  const H=headH+thH+bodyH+footH+bottomH;
+  cv.width=W*S;cv.height=H*S;cx.scale(S,S);
+  cx.fillStyle=C.bg;cx.fillRect(0,0,W,H);
+  // 卡片
+  const rr=(x,y,w,h,r)=>{cx.beginPath();cx.moveTo(x+r,y);cx.arcTo(x+w,y,x+w,y+h,r);cx.arcTo(x+w,y+h,x,y+h,r);cx.arcTo(x,y+h,x,y,r);cx.arcTo(x,y,x+w,y,r);cx.closePath();};
+  rr(16,16,W-32,H-32,24);cx.fillStyle=C.card;cx.fill();
+  // 標題
+  cx.textBaseline='alphabetic';
+  cx.fillStyle=C.text;cx.font=font(700,34);cx.textAlign='left';cx.fillText(title,PAD+8,PAD+56);
+  const d=new Date();
+  cx.fillStyle=C.muted;cx.font=font(400,20);
+  cx.fillText(`共 ${rows.length} 筆 · ${d.getFullYear()}/${d.getMonth()+1}/${d.getDate()}`,PAD+8,PAD+92);
+  // 表頭
+  let y=headH;
+  cx.font=font(600,18);cx.fillStyle=C.muted;
+  const th=(t,x,al)=>{cx.textAlign=al;cx.fillText(t,x,y+30);};
+  th('#',colSn,'center');th('商品名稱',colName,'left');th('數量',colQty,'right');th('報價',colQ,'right');th('報價台幣',colT,'right');
+  y+=thH;
+  cx.strokeStyle=C.line;cx.lineWidth=1.5;cx.beginPath();cx.moveTo(PAD,y);cx.lineTo(W-PAD,y);cx.stroke();
+  // 內容
+  const yen=n=>'¥'+Math.round(n).toLocaleString();
+  const twd=n=>n?'$'+Math.round(n).toLocaleString():'';
+  items.forEach((it,i)=>{
+    const r=it.r, top=y+ROWPAD, base=top+24;
+    cx.font=font(500,20);cx.fillStyle=C.muted;cx.textAlign='center';cx.fillText(String(i+1),colSn,base);
+    cx.font=font(500,22);cx.fillStyle=C.text;cx.textAlign='left';
+    it.lines.forEach((ln,k)=>cx.fillText(ln,colName,base+k*LH));
+    cx.font=font(600,22);cx.textAlign='right';
+    cx.fillText(String(Number(r.qty)||''),colQty,base);
+    cx.fillText(yen(Number(r.quote)||0),colQ,base);
+    cx.fillText(twd(Number(r.twQuote)||0),colT,base);
+    y+=it.lines.length*LH+ROWPAD*2;
+    if(i<items.length-1){cx.strokeStyle='rgba(75,70,67,.07)';cx.lineWidth=1;cx.beginPath();cx.moveTo(PAD,y);cx.lineTo(W-PAD,y);cx.stroke();}
+  });
+  // 合計
+  cx.strokeStyle=C.line;cx.lineWidth=1.5;cx.beginPath();cx.moveTo(PAD,y);cx.lineTo(W-PAD,y);cx.stroke();
+  rr(PAD,y+10,W-PAD*2,footH-20,14);cx.fillStyle=C.pl;cx.fill();
+  const fy=y+footH/2+8;
+  cx.fillStyle=C.text;cx.font=font(700,22);cx.textAlign='left';cx.fillText('合計',colName,fy);
+  cx.textAlign='right';
+  cx.fillText(String(rows.reduce((s,r)=>s+(Number(r.qty)||0),0)),colQty,fy);
+  cx.fillText(yen(rows.reduce((s,r)=>s+(Number(r.quote)||0),0)),colQ,fy);
+  cx.fillText(twd(rows.reduce((s,r)=>s+(Number(r.twQuote)||0),0)),colT,fy);
+  return cv;
+}
+async function imageExport(){
+  if(!_expRows.length)return;
+  const title=document.getElementById('expTitle').textContent;
+  const cv=drawExportCanvas(_expRows,title);
+  const blob=await new Promise(res=>cv.toBlob(res,'image/png'));
+  const d=new Date();
+  const fname=`${title.replace(/\s+/g,'_')}_${d.getFullYear()}${String(d.getMonth()+1).padStart(2,'0')}${String(d.getDate()).padStart(2,'0')}.png`;
+  const file=new File([blob],fname,{type:'image/png'});
+  // 手機：直接叫出分享（可存到照片或傳 LINE）
+  if(navigator.canShare&&navigator.canShare({files:[file]})){
+    try{await navigator.share({files:[file],title});return;}
+    catch(e){if(e.name==='AbortError')return;}
+  }
+  // 電腦或不支援分享：顯示圖片，可長按或右鍵儲存，也可直接下載
+  document.getElementById('expImgWrap')?.remove();
+  const url=URL.createObjectURL(blob);
+  document.getElementById('expBody').insertAdjacentHTML('beforeend',`
+    <div id="expImgWrap" style="margin-top:18px">
+      <div class="exp-meta">長按（電腦按右鍵）圖片可以儲存，或按下方下載</div>
+      <img src="${url}" style="width:100%;border-radius:12px;box-shadow:var(--shadow)" alt="${esc(title)}">
+      <a href="${url}" download="${esc(fname)}" class="exp-dl">下載圖片</a>
+    </div>`);
+  document.getElementById('expImgWrap').scrollIntoView({behavior:'smooth'});
+}
 
 loadAll();
 </script>
