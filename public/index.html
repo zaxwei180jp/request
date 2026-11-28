@@ -972,6 +972,10 @@ function renderExportBar(){
 }
 function esc(s){return String(s??'').replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));}
 let _expRows=[];
+const EXP_NOTE='＊ 有報價台幣的商品，日幣報價不列入合計';
+const _hasTw=r=>(Number(r.twQuote)||0)>0;
+// 日幣合計：有報價台幣的那筆不算
+const expSumYen=rows=>rows.reduce((s,r)=>s+(_hasTw(r)?0:(Number(r.quote)||0)),0);
 function closeExport(){document.getElementById('expOv').classList.remove('open');}
 async function openExport(){
   showSaving('讀取全部未付款資料…');
@@ -991,7 +995,7 @@ async function openExport(){
   const q=document.getElementById('srchInput').value.trim();
   const clients=[...new Set(rows.map(r=>r.client).filter(Boolean))];
   document.getElementById('expTitle').textContent=(clients.length===1?clients[0]+' ':'')+'未付款清單';
-  const sumQ=rows.reduce((s,r)=>s+(Number(r.quote)||0),0);
+  const sumQ=expSumYen(rows);
   const sumT=rows.reduce((s,r)=>s+(Number(r.twQuote)||0),0);
   const yen=n=>'¥'+Math.round(n).toLocaleString();
   const twd=n=>n?'$'+Math.round(n).toLocaleString():'';
@@ -1002,9 +1006,10 @@ async function openExport(){
     <div class="exp-meta">共 ${rows.length} 筆 · ${new Date().toLocaleDateString('zh-TW')} 匯出</div>
     <table class="exp-tbl">
       <thead><tr><th class="sn">#</th><th>商品名稱</th><th class="n">數量</th><th class="n">報價</th><th class="n">報價台幣</th></tr></thead>
-      <tbody>${rows.map((r,i)=>`<tr><td class="sn">${i+1}</td><td>${esc(r.name)}</td><td class="n">${Number(r.qty)||''}</td><td class="n">${yen(Number(r.quote)||0)}</td><td class="n">${twd(Number(r.twQuote)||0)}</td></tr>`).join('')}</tbody>
+      <tbody>${rows.map((r,i)=>`<tr><td class="sn">${i+1}</td><td>${esc(r.name)}</td><td class="n">${Number(r.qty)||''}</td><td class="n"${_hasTw(r)?' style="color:var(--hint)"':''}>${yen(Number(r.quote)||0)}${_hasTw(r)?'＊':''}</td><td class="n">${twd(Number(r.twQuote)||0)}</td></tr>`).join('')}</tbody>
       <tfoot><tr><td></td><td>合計</td><td class="n">${rows.reduce((s,r)=>s+(Number(r.qty)||0),0)}</td><td class="n">${yen(sumQ)}</td><td class="n">${twd(sumT)}</td></tr></tfoot>
     </table>
+    ${rows.some(_hasTw)?`<div class="exp-meta" style="margin-top:8px">${EXP_NOTE}</div>`:''}
     <div class="exp-acts">
       <button class="s" onclick="copyExport()">複製文字</button>
       <button class="p" onclick="imageExport()">存成圖片</button>
@@ -1018,11 +1023,11 @@ async function copyExport(){
   const title=document.getElementById('expTitle').textContent;
   const lines=rows.map((r,i)=>{
     const tw=Number(r.twQuote)||0;
-    return `${i+1}. ${r.name}\n   數量 ${Number(r.qty)||0}｜報價 ¥${Math.round(Number(r.quote)||0).toLocaleString()}${tw?`｜台幣 $${Math.round(tw).toLocaleString()}`:''}`;
+    return `${i+1}. ${r.name}\n   數量 ${Number(r.qty)||0}｜報價 ¥${Math.round(Number(r.quote)||0).toLocaleString()}${tw?'（不列入合計）':''}${tw?`｜台幣 $${Math.round(tw).toLocaleString()}`:''}`;
   });
-  const sumQ=rows.reduce((s,r)=>s+(Number(r.quote)||0),0);
+  const sumQ=expSumYen(rows);
   const sumT=rows.reduce((s,r)=>s+(Number(r.twQuote)||0),0);
-  const text=`【${title}】共 ${rows.length} 筆\n\n${lines.join('\n')}\n\n合計：¥${Math.round(sumQ).toLocaleString()}${sumT?`｜台幣 $${Math.round(sumT).toLocaleString()}`:''}`;
+  const text=`【${title}】共 ${rows.length} 筆\n\n${lines.join('\n')}\n\n合計：¥${Math.round(sumQ).toLocaleString()}${sumT?`｜台幣 $${Math.round(sumT).toLocaleString()}`:''}${rows.some(_hasTw)?'\n'+EXP_NOTE:''}`;
   try{await navigator.clipboard.writeText(text);toast('✅ 已複製');}
   catch(e){
     const ta=document.createElement('textarea');ta.value=text;document.body.appendChild(ta);ta.select();
@@ -1033,7 +1038,7 @@ async function copyExport(){
 // ── 存成圖片：用 canvas 畫出清單，手機上可直接分享到 LINE 或存到照片 ──
 function drawExportCanvas(rows,title){
   const S=3, W=720, PAD=36;                       // 以 720 寬繪製，輸出 3 倍解析度
-  const C={bg:'#F4F1EC',card:'#FCFBF8',text:'#4B4643',muted:'#8C847D',line:'rgba(75,70,67,.12)',purple:'#8B84A3',pl:'#EDEAF1'};
+  const C={bg:'#F4F1EC',card:'#FCFBF8',text:'#4B4643',muted:'#8C847D',hint:'#B0A79E',line:'rgba(75,70,67,.12)',purple:'#8B84A3',pl:'#EDEAF1'};
   const font=(w,sz)=>`${w} ${sz}px -apple-system,BlinkMacSystemFont,"PingFang TC","Hiragino Sans","Noto Sans TC","Microsoft JhengHei",sans-serif`;
   const cv=document.createElement('canvas'), cx=cv.getContext('2d');
   // 欄位位置
@@ -1054,7 +1059,8 @@ function drawExportCanvas(rows,title){
   };
   const LH=32, ROWPAD=16;
   const items=rows.map(r=>({r,lines:wrap(r.name)}));
-  const headH=150, thH=50, footH=70, bottomH=44;
+  const noteH=rows.some(_hasTw)?40:0;
+  const headH=150, thH=50, footH=70, bottomH=44+noteH;
   const bodyH=items.reduce((s,it)=>s+it.lines.length*LH+ROWPAD*2,0);
   const H=headH+thH+bodyH+footH+bottomH;
   cv.width=W*S;cv.height=H*S;cx.scale(S,S);
@@ -1085,7 +1091,8 @@ function drawExportCanvas(rows,title){
     it.lines.forEach((ln,k)=>cx.fillText(ln,colName,base+k*LH));
     cx.font=font(600,22);cx.textAlign='right';
     cx.fillText(String(Number(r.qty)||''),colQty,base);
-    cx.fillText(yen(Number(r.quote)||0),colQ,base);
+    if(_hasTw(r)){cx.fillStyle=C.hint;cx.fillText(yen(Number(r.quote)||0)+'＊',colQ+14,base);cx.fillStyle=C.text;}
+    else cx.fillText(yen(Number(r.quote)||0),colQ,base);
     cx.fillText(twd(Number(r.twQuote)||0),colT,base);
     y+=it.lines.length*LH+ROWPAD*2;
     if(i<items.length-1){cx.strokeStyle='rgba(75,70,67,.07)';cx.lineWidth=1;cx.beginPath();cx.moveTo(PAD,y);cx.lineTo(W-PAD,y);cx.stroke();}
@@ -1097,8 +1104,9 @@ function drawExportCanvas(rows,title){
   cx.fillStyle=C.text;cx.font=font(700,22);cx.textAlign='left';cx.fillText('合計',colName,fy);
   cx.textAlign='right';
   cx.fillText(String(rows.reduce((s,r)=>s+(Number(r.qty)||0),0)),colQty,fy);
-  cx.fillText(yen(rows.reduce((s,r)=>s+(Number(r.quote)||0),0)),colQ,fy);
+  cx.fillText(yen(expSumYen(rows)),colQ,fy);
   cx.fillText(twd(rows.reduce((s,r)=>s+(Number(r.twQuote)||0),0)),colT,fy);
+  if(noteH){cx.fillStyle=C.muted;cx.font=font(400,18);cx.textAlign='left';cx.fillText(EXP_NOTE,PAD+8,y+footH+26);}
   return cv;
 }
 async function imageExport(){
