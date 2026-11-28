@@ -830,6 +830,35 @@ export default async function handler(req) {
       return json({ ok: true, id: data.id });
     }
 
+    // ── REQ UNPAID（匯出未付款清單：讀全部需求單，不受列表只載入 100 筆的限制）──
+    if (action === 'req_unpaid') {
+      const pages = await mergeFresh(await queryAll(DB_REQ), url, DB_REQ);
+      const out = [];
+      for (const page of pages) {
+        const p = page.properties || {};
+        const g = id => val(prop(p, id));
+        const pay = g('ZFWL') || '';
+        if (pay !== '未付款') continue;
+        out.push({
+          _pageId: page.id,
+          id:      g('yHX%7B') || Object.values(p).find(v => v.type === 'title')?.title?.[0]?.plain_text || '',
+          client:  g('A%3A%3Ei') || '',
+          name:    g('Tcrm') || '',
+          code:    g('%60AG%5B') || '',
+          shop:    g('SAe%60') || '',
+          qty:     g('Poce') || 0,
+          quote:   g('cAk%5C') || 0,
+          twQuote: g('X%3E%7BZ') || 0,
+          buy:     g('lA%3A_') || '',
+          pay,
+          ship:    g('ko~P') || '',
+          submit:  g('uF%3AY') || '',
+          created: page.created_time,
+        });
+      }
+      return json(out);
+    }
+
     // ── STATS ALL（統計頁：一次讀全部需求單／出貨單／運費的精簡欄位）──
     if (action === 'stats_all') {
       const [reqPages, packPages, freightPages, shiptoPages] = await Promise.all([
