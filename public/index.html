@@ -601,7 +601,7 @@ function renderAll(){renderChips();renderStats();renderBatch();renderExportBar()
 function fillSel(id,key,cur=''){
   const el=document.getElementById(id);
   const opts=schema[key]?.options||[];
-  el.innerHTML='<option value="">— 選擇 —</option>'+opts.map(o=>`<option value="${o}"${o===cur?' selected':''}>${o}</option>`).join('');
+  el.innerHTML='<option value="">— 選擇 —</option>'+opts.map(o=>`<option value="${o}"${o===cur?' selected':''}>${o}</option>`).join('')+(key==='商店'?'<option value="__new__">＋ 新增商店…</option>':'');
 }
 function fillShiptoSel(id,cur=''){
   const el=document.getElementById(id);
@@ -705,7 +705,7 @@ async function saveNew(){
     qty:document.getElementById('a_qty').value||1,
     price:document.getElementById('a_price').value||0,
     quote:document.getElementById('a_quote').value||0,
-    shop:document.getElementById('a_shop').value,
+    shop:shopVal('a_shop'),
     shiptoPageId:document.getElementById('a_shipto').value,
     type:document.getElementById('a_type').value,
     attr:document.getElementById('a_attr').value,
@@ -740,7 +740,9 @@ function cycleStatus(id,key){
 }
 function msel(key,cur,id){
   const opts=schema[key]?.options||[];
-  return `<select class="dsel" id="${id}"><option value="">—</option>${opts.map(o=>`<option value="${o}"${o===cur?' selected':''}>${o}</option>`).join('')}</select>`;
+  // 舊資料的商店如果不在選項裡，也要顯示出來，不然儲存時會被清掉
+  const list=(cur&&!opts.includes(cur))?[...opts,cur]:opts;
+  return `<select class="dsel" id="${id}"><option value="">—</option>${list.map(o=>`<option value="${o}"${o===cur?' selected':''}>${o}</option>`).join('')}${key==='商店'?'<option value="__new__">＋ 新增商店…</option>':''}</select>`;
 }
 function mshipto(curCode,id){
   return `<select class="dsel" id="${id}"><option value="">—</option>${shiptoList.map(s=>`<option value="${s.id}"${s.code===curCode?' selected':''}>${s.code} ${s.name}</option>`).join('')}</select>`;
@@ -858,7 +860,7 @@ async function saveDetail(){
     qty:document.getElementById('d_qty').value||0,
     price:document.getElementById('d_price').value||0,
     quote:document.getElementById('d_quote').value||0,
-    shop:document.getElementById('d_shop').value,
+    shop:shopVal('d_shop'),
     shiptoPageId:document.getElementById('d_shipto').value,
     type:document.getElementById('d_type').value,
     attr:document.getElementById('d_attr').value,
@@ -1133,6 +1135,34 @@ async function imageExport(){
     </div>`);
   document.getElementById('expImgWrap').scrollIntoView({behavior:'smooth'});
 }
+
+
+// ── 自己新增商店 ──
+// 商店選單最後一個選項是「＋ 新增商店…」，選了就輸入名稱，加進選單並選取。
+// 儲存需求單時，Notion 會自動把新名稱加進「商店」欄位的選項，下次就會出現在選單裡。
+function shopVal(id){const v=document.getElementById(id)?.value||'';return v==='__new__'?'':v;}
+document.addEventListener('focusin',e=>{
+  const el=e.target;
+  if(el.tagName==='SELECT'&&(el.id==='a_shop'||el.id==='d_shop')&&el.value!=='__new__') el.dataset.prev=el.value;
+});
+document.addEventListener('change',e=>{
+  const el=e.target;
+  if(el.tagName!=='SELECT'||(el.id!=='a_shop'&&el.id!=='d_shop')) return;
+  if(el.value!=='__new__'){el.dataset.prev=el.value;return;}
+  const name=(prompt('輸入新的商店名稱')||'').trim().replace(/,/g,'，');   // Notion 選項名稱不能有半形逗號
+  if(!name){el.value=el.dataset.prev||'';return;}
+  const opts=schema['商店']?.options||(schema['商店']={options:[]}).options;
+  // 已經有同名（不分大小寫）就直接選那個
+  const exist=opts.find(o=>o.toLowerCase()===name.toLowerCase())||[...el.options].map(o=>o.value).find(v=>v.toLowerCase()===name.toLowerCase());
+  const val=exist||name;
+  if(!exist) opts.push(val);
+  if(![...el.options].some(o=>o.value===val)){
+    const op=document.createElement('option');op.value=val;op.textContent=val;
+    el.insertBefore(op,el.querySelector('option[value="__new__"]'));
+  }
+  el.value=val;el.dataset.prev=val;
+  toast(exist?`已選擇「${val}」`:`已加入「${val}」，儲存後會存進 Notion`);
+});
 
 loadAll();
 </script>
