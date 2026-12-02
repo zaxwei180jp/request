@@ -575,7 +575,19 @@ function drawStatement(d,{showPay=true}={}){
   const C={bg:'#F4F1EC',card:'#FCFBF8',text:'#4B4643',muted:'#8C847D',hint:'#B0A79E',line:'rgba(75,70,67,.12)',line2:'rgba(75,70,67,.07)',purple:'#8B84A3',pl:'#EDEAF1',bg2:'#EEE9E2',green:'#6E8466',gbg:'#E5EADF',sand:'#9C8058',sbg:'#F2EADB'};
   const font=(w,sz)=>`${w} ${sz}px -apple-system,BlinkMacSystemFont,"PingFang TC","Hiragino Sans","Noto Sans TC","Microsoft JhengHei",sans-serif`;
   const cv=document.createElement('canvas'),cx=cv.getContext('2d');
-  const f=d.freight,c=d.clients[0]||{},items=d.items||[];
+  const f=d.freight,c=d.clients[0]||{};
+  // 相同商品（名稱一樣，忽略空白和大小寫）合併成一行，數量加總；順序依第一次出現的位置
+  const items=[];{
+    const key=n=>String(n||'').normalize('NFKC').replace(/\s+/g,'').toLowerCase();
+    const map={};
+    (d.items||[]).forEach(it=>{
+      const k=key(it.name);
+      if(k&&map[k]){map[k].qty+=Number(it.qty)||0;return;}
+      const row={...it,qty:Number(it.qty)||0};
+      if(k)map[k]=row;
+      items.push(row);
+    });
+  }
   const fmtD=s=>s?s.replace(/-/g,'/'):'';
   const money=n=>'$'+Math.round(n).toLocaleString();
   // 商品名稱換行
