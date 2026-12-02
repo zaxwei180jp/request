@@ -812,13 +812,11 @@ export default async function handler(req) {
       const packs = packPages.filter(x => x?.object === 'page').map(pg => {
         const pp = pg.properties || {};
         const gg = k => val(prop(pp, k));
-        const bp = barcodeProp(pp);
         return {
           id: titleOf(pg),
           box: gg('llSb') || '',
           shipDate: gg('tH%5C%5D') || '',
           arrive: gg('%5B~Wz') || '',
-          barcode: bp?.type === 'number' ? String(bp.number ?? '') : String(val(bp) ?? ''),
           reqIds: (prop(pp, 'z%7D_K')?.relation || []).map(r => r.id),
         };
       });
