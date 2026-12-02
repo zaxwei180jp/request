@@ -596,7 +596,6 @@ function drawStatement(d,{showPay=true}={}){
     ['箱號',d.packs.map(x=>x.box).filter(Boolean).join('、')||f.pjBox],
     ['出貨日期',fmtD(pk.shipDate||f.date)],
     ['預計到貨',fmtD(pk.arrive)],
-    ['追蹤條碼',d.packs.map(x=>x.barcode).filter(Boolean).join('、')],
   ].filter(x=>x[1]);
   const LH=32,RP=14;
   const headH=170, infoH=Math.ceil(info.length/2)*64+44, secH=60, thH=44;
