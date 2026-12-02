@@ -789,6 +789,77 @@ export default async function handler(req) {
       }));
     }
 
+    // ── FREIGHT STATEMENT（給客人的出貨明細＋運費，只回傳客人可以看的資料）──
+    if (action === 'freight_statement') {
+      const id = url.searchParams.get('id');
+      if (!id) return json({ error: '缺少運費 ID' }, 400);
+      const fp = await fetchPage(id);
+      if (fp.object !== 'page') return json({ error: '找不到這筆運費' }, 404);
+      const p = fp.properties || {};
+      const g = k => val(prop(p, k));
+      const packIds   = (prop(p, 'Dj%7Dq')?.relation || []).map(r => r.id);
+      const clientIds = (prop(p, 'mar%5B')?.relation || []).map(r => r.id);
+      const [packPages, clientPages] = await Promise.all([
+        Promise.all(packIds.map(x => fetchPage(x).catch(() => null))),
+        Promise.all(clientIds.map(x => fetchPage(x).catch(() => null))),
+      ]);
+      const titleOf = pg => Object.values(pg?.properties || {}).find(v => v.type === 'title')?.title?.map(t => t.plain_text).join('') || '';
+      const clients = clientPages.filter(x => x?.object === 'page').map(pg => ({
+        id: pg.id,
+        code: titleOf(pg),
+        name: Object.values(pg.properties || {}).find(v => v.id === '~zOg')?.rich_text?.map(t => t.plain_text).join('') || '',
+      }));
+      const packs = packPages.filter(x => x?.object === 'page').map(pg => {
+        const pp = pg.properties || {};
+        const gg = k => val(prop(pp, k));
+        const bp = barcodeProp(pp);
+        return {
+          id: titleOf(pg),
+          box: gg('llSb') || '',
+          shipDate: gg('tH%5C%5D') || '',
+          arrive: gg('%5B~Wz') || '',
+          barcode: bp?.type === 'number' ? String(bp.number ?? '') : String(val(bp) ?? ''),
+          reqIds: (prop(pp, 'z%7D_K')?.relation || []).map(r => r.id),
+        };
+      });
+      // 出貨單裡的需求單
+      const reqIds = [...new Set(packs.flatMap(x => x.reqIds))];
+      const reqMap = await batchFetchPages(new Set(reqIds), pg => {
+        const rp = pg.properties || {};
+        const gg = k => val(prop(rp, k));
+        return {
+          id: pg.id,
+          label: titleOf(pg),
+          name: gg('Tcrm') || '',
+          qty: Number(gg('Poce')) || 0,
+          shiptoIds: (prop(rp, 'QUXO')?.relation || []).map(r => r.id),
+        };
+      });
+      let items = reqIds.map(x => reqMap[x]).filter(Boolean);
+      // 同一箱有其他客人的商品時，只留這位客人的（需求單沒填發貨客戶的照樣列出）
+      const cset = new Set(clientIds);
+      const mine = items.filter(r => !r.shiptoIds.length || r.shiptoIds.some(x => cset.has(x)));
+      const others = items.length - mine.length;
+      if (cset.size && mine.length) items = mine;
+      const num = s => parseInt(String(s).replace(/\D/g, '')) || 0;
+      items.sort((a, b) => num(a.label) - num(b.label));
+      return json({
+        freight: {
+          id: g('title') || '',
+          date: g('JEQR') || '',
+          weight: Number(g('%7CHtj')) || 0,
+          clientPrice: Number(g('OWfD')) || 0,
+          clientAmount: Number(g('ecPw')) || 0,
+          clientStatus: g('NInZ') || '',
+          pjBox: g('E%3BJR') || '',
+        },
+        clients,
+        packs: packs.map(({ reqIds, ...x }) => x),
+        items: items.map(({ shiptoIds, ...x }) => x),
+        hiddenOthers: cset.size && mine.length ? others : 0,
+      });
+    }
+
     // ── FREIGHT UPDATE ───────────────────────────────────────────
     if (action === 'freight_update') {
       const pageId = url.searchParams.get('id');
