@@ -132,6 +132,19 @@ body{font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',sans-serif;backgrou
 .d-pos{color:var(--green)}
 .d-neg{color:var(--red)}
 .d-big{font-size:24px;font-weight:700}
+
+/* 給客人的出貨明細 */
+.stm-open{display:flex;align-items:center;justify-content:center;gap:8px;width:100%;height:50px;margin:0 0 14px;border-radius:14px;border:1px dashed var(--purple);background:var(--pl);color:var(--purple);font-size:15px;font-weight:700;cursor:pointer}
+.stm-open:active{opacity:.75}
+.stm-x{background:var(--bg2);border:none;border-radius:50%;width:32px;height:32px;font-size:15px;color:var(--muted);cursor:pointer}
+.stm-body{padding:0 20px}
+.stm-body img{width:100%;border-radius:14px;box-shadow:var(--shadow);display:block}
+.stm-tip{font-size:12px;color:var(--muted);margin:10px 0 0;line-height:1.6}
+.stm-acts{display:grid;grid-template-columns:1fr;gap:10px;margin-top:16px}
+.stm-acts button,.stm-acts a{height:50px;border-radius:12px;border:none;font-size:16px;font-weight:700;cursor:pointer;display:flex;align-items:center;justify-content:center;text-decoration:none}
+.stm-acts .p{background:var(--purple);color:#fff}
+.stm-opt{display:flex;align-items:center;gap:10px;font-size:14px;margin-top:12px;color:var(--text)}
+.stm-opt input{width:20px;height:20px;accent-color:var(--purple)}
 </style>
 <script src="shared.js"></script>
 </head>
@@ -208,6 +221,17 @@ body{font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',sans-serif;backgrou
 </div>
 
 <!-- DETAIL -->
+<!-- 給客人的出貨明細 -->
+<div class="ov" id="stmOv" onclick="if(event.target===this)closeStatement()">
+  <div class="sheet">
+    <div class="sh-bar"></div>
+    <div class="sh-hdr">
+      <span class="sh-title">給客人的出貨明細</span>
+      <button class="stm-x" onclick="closeStatement()" aria-label="關閉">✕</button>
+    </div>
+    <div class="stm-body" id="stmBody"></div>
+  </div>
+</div>
 <div class="dov" id="detailOv">
   <div class="dnav">
     <button class="btn-back" onclick="closeDetail()"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><polyline points="15 18 9 12 15 6"/></svg>返回</button>
@@ -430,6 +454,10 @@ function openDetail(pageId){
         <div class="df" style="border-bottom:none"><div class="df-l">客戶狀態</div>${msel(clOpts,r.clientStatus,'d_ks')}</div>
       </div>
     </div>
+    <button class="stm-open" onclick="openStatement('${r._pageId}')">
+      <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="3" width="18" height="18" rx="2"/><circle cx="8.5" cy="8.5" r="1.5"/><polyline points="21 15 16 10 5 21"/></svg>
+      給客人的出貨明細圖片
+    </button>
     <div class="dc">
       <div class="dch">其他</div>
       <div class="dgrid">
@@ -490,6 +518,163 @@ const BATCH_CFG={
   reload:reloadList,
   rerender:()=>renderList(),
 };
+
+
+// ── 給客人的出貨明細圖片 ──
+// 只放客人看得到的資料：商品、數量、重量、客戶單價、客戶運費。公司運費和差額不會出現。
+let _stm=null,_stmBlob=null,_stmName='';
+function closeStatement(){document.getElementById('stmOv').classList.remove('open');}
+async function openStatement(pageId){
+  showSaving('整理出貨明細…');
+  try{
+    const r=await fetch(API+'?action=freight_statement&id='+encodeURIComponent(pageId));
+    const d=await r.json();
+    if(d.error)throw new Error(d.error);
+    _stm=d;
+  }catch(e){hideSaving();toastErr('讀取失敗',e);return;}
+  hideSaving();
+  document.getElementById('stmOv').classList.add('open');
+  renderStatement();
+}
+function renderStatement(){
+  const showPay=document.getElementById('stmPay')?.checked??true;
+  const cv=drawStatement(_stm,{showPay});
+  const body=document.getElementById('stmBody');
+  cv.toBlob(b=>{
+    _stmBlob=b;
+    const url=URL.createObjectURL(b);
+    const c=_stm.clients[0]||{};
+    const dt=(_stm.freight.date||'').replace(/-/g,'');
+    _stmName=`出貨明細_${(c.name||c.code||'').replace(/\s+/g,'')}_${_stm.packs[0]?.id||_stm.freight.id}_${dt}.png`;
+    body.innerHTML=`
+      <img src="${url}" alt="出貨明細">
+      ${_stm.hiddenOthers?`<div class="stm-tip">這箱還有 ${_stm.hiddenOthers} 筆其他客人的商品，已自動排除。</div>`:''}
+      ${!_stm.items.length?`<div class="stm-tip" style="color:var(--red)">這筆運費沒有連到出貨單，或出貨單裡沒有需求單，所以沒有商品明細。</div>`:''}
+      <label class="stm-opt"><input type="checkbox" id="stmPay" ${showPay?'checked':''} onchange="renderStatement()">在圖片上顯示付款狀態</label>
+      <div class="stm-acts">
+        <button class="p" onclick="shareStatement()">存成圖片／傳給客人</button>
+      </div>
+      <div class="stm-tip">iPhone 會跳出分享選單，可以「儲存影像」或直接傳 LINE。電腦會直接下載。</div>`;
+    requestAnimationFrame(()=>{document.querySelector('#stmOv .sheet').scrollTop=0;});
+  },'image/png');
+}
+async function shareStatement(){
+  if(!_stmBlob)return;
+  const file=new File([_stmBlob],_stmName,{type:'image/png'});
+  if(navigator.canShare&&navigator.canShare({files:[file]})){
+    try{await navigator.share({files:[file]});return;}
+    catch(e){if(e.name==='AbortError')return;}
+  }
+  const a=document.createElement('a');
+  a.href=URL.createObjectURL(_stmBlob);a.download=_stmName;
+  document.body.appendChild(a);a.click();a.remove();
+  setTimeout(()=>URL.revokeObjectURL(a.href),3000);
+}
+function drawStatement(d,{showPay=true}={}){
+  const S=3,W=720,PAD=40;
+  const C={bg:'#F4F1EC',card:'#FCFBF8',text:'#4B4643',muted:'#8C847D',hint:'#B0A79E',line:'rgba(75,70,67,.12)',line2:'rgba(75,70,67,.07)',purple:'#8B84A3',pl:'#EDEAF1',bg2:'#EEE9E2',green:'#6E8466',gbg:'#E5EADF',sand:'#9C8058',sbg:'#F2EADB'};
+  const font=(w,sz)=>`${w} ${sz}px -apple-system,BlinkMacSystemFont,"PingFang TC","Hiragino Sans","Noto Sans TC","Microsoft JhengHei",sans-serif`;
+  const cv=document.createElement('canvas'),cx=cv.getContext('2d');
+  const f=d.freight,c=d.clients[0]||{},items=d.items||[];
+  const fmtD=s=>s?s.replace(/-/g,'/'):'';
+  const money=n=>'$'+Math.round(n).toLocaleString();
+  // 商品名稱換行
+  const colSn=PAD+18,colName=PAD+56,colQty=W-PAD-16,nameW=colQty-colName-70;
+  cx.font=font(500,22);
+  const wrap=t=>{const out=[];let line='';
+    const tokens=String(t||'').match(/[A-Za-z0-9.,'&\-\/]+\s*|\s+|./gu)||[''];
+    for(const tk of tokens){
+      if(cx.measureText(line+tk).width>nameW&&line){out.push(line.trimEnd());line=tk.trimStart();}else line+=tk;
+      while(cx.measureText(line).width>nameW){let k=line.length;while(k>1&&cx.measureText(line.slice(0,k)).width>nameW)k--;out.push(line.slice(0,k));line=line.slice(k);}
+    }
+    if(line||!out.length)out.push(line);return out;};
+  const rows=items.map(it=>({it,lines:wrap(it.name)}));
+  // 出貨資訊（有資料的才顯示）
+  const pk=d.packs[0]||{};
+  const info=[
+    ['出貨單號',d.packs.map(x=>x.id).filter(Boolean).join('、')],
+    ['箱號',d.packs.map(x=>x.box).filter(Boolean).join('、')||f.pjBox],
+    ['出貨日期',fmtD(pk.shipDate||f.date)],
+    ['預計到貨',fmtD(pk.arrive)],
+    ['追蹤條碼',d.packs.map(x=>x.barcode).filter(Boolean).join('、')],
+  ].filter(x=>x[1]);
+  const LH=32,RP=14;
+  const headH=170, infoH=Math.ceil(info.length/2)*64+44, secH=60, thH=44;
+  const bodyH=rows.length?rows.reduce((s,r)=>s+r.lines.length*LH+RP*2,0):70;
+  const qtyH=56, feeH=showPay?250:200, footH=60;
+  const H=headH+infoH+secH+thH+bodyH+qtyH+secH+feeH+footH;
+  cv.width=W*S;cv.height=H*S;cx.scale(S,S);
+  const rr=(x,y,w,h,r)=>{cx.beginPath();cx.moveTo(x+r,y);cx.arcTo(x+w,y,x+w,y+h,r);cx.arcTo(x+w,y+h,x,y+h,r);cx.arcTo(x,y+h,x,y,r);cx.arcTo(x,y,x+w,y,r);cx.closePath();};
+  const hl=(y,col=C.line,w=1.5)=>{cx.strokeStyle=col;cx.lineWidth=w;cx.beginPath();cx.moveTo(PAD,y);cx.lineTo(W-PAD,y);cx.stroke();};
+  cx.fillStyle=C.bg;cx.fillRect(0,0,W,H);
+  rr(16,16,W-32,H-32,24);cx.fillStyle=C.card;cx.fill();
+  // 標題
+  cx.textBaseline='alphabetic';cx.textAlign='left';
+  cx.fillStyle=C.purple;cx.font=font(700,18);cx.fillText('SHIPPING STATEMENT',PAD+4,PAD+34);
+  cx.fillStyle=C.text;cx.font=font(700,38);cx.fillText('出貨明細',PAD+4,PAD+84);
+  cx.fillStyle=C.text;cx.font=font(600,24);
+  cx.fillText([c.code,c.name].filter(Boolean).join(' ')||'',PAD+4,PAD+122);
+  let y=headH;
+  // 資訊格
+  rr(PAD,y,W-PAD*2,infoH-16,16);cx.fillStyle=C.bg;cx.fill();
+  info.forEach((it,i)=>{
+    const col=i%2,row=Math.floor(i/2);
+    const x=PAD+22+col*((W-PAD*2)/2),yy=y+38+row*64;
+    cx.fillStyle=C.muted;cx.font=font(500,16);cx.fillText(it[0],x,yy);
+    cx.fillStyle=C.text;cx.font=font(600,21);
+    let v=String(it[1]);const maxW=(W-PAD*2)/2-36;
+    while(cx.measureText(v).width>maxW&&v.length>1)v=v.slice(0,-1);
+    if(v!==String(it[1]))v=v.slice(0,-1)+'…';
+    cx.fillText(v,x,yy+28);
+  });
+  y+=infoH;
+  // 商品明細
+  const sec=t=>{cx.fillStyle=C.text;cx.font=font(700,24);cx.textAlign='left';cx.fillText(t,PAD+4,y+36);y+=secH;};
+  sec(`商品明細（${items.length} 項）`);
+  cx.fillStyle=C.muted;cx.font=font(600,17);
+  cx.textAlign='center';cx.fillText('#',colSn,y+28);
+  cx.textAlign='left';cx.fillText('商品名稱',colName,y+28);
+  cx.textAlign='right';cx.fillText('數量',colQty,y+28);
+  y+=thH;hl(y);
+  if(!rows.length){cx.fillStyle=C.hint;cx.font=font(500,20);cx.textAlign='center';cx.fillText('—',W/2,y+44);y+=70;}
+  rows.forEach((r,i)=>{
+    const base=y+RP+24;
+    cx.fillStyle=C.muted;cx.font=font(500,19);cx.textAlign='center';cx.fillText(String(i+1),colSn,base);
+    cx.fillStyle=C.text;cx.font=font(500,22);cx.textAlign='left';
+    r.lines.forEach((ln,k)=>cx.fillText(ln,colName,base+k*LH));
+    cx.font=font(600,22);cx.textAlign='right';cx.fillText(String(r.it.qty||''),colQty,base);
+    y+=r.lines.length*LH+RP*2;
+    if(i<rows.length-1)hl(y,C.line2,1);
+  });
+  hl(y);
+  cx.fillStyle=C.muted;cx.font=font(600,19);cx.textAlign='left';cx.fillText('數量合計',colName,y+36);
+  cx.fillStyle=C.text;cx.font=font(700,22);cx.textAlign='right';cx.fillText(String(items.reduce((s,r)=>s+(r.qty||0),0)),colQty,y+36);
+  y+=qtyH;
+  // 運費
+  sec('運費');
+  rr(PAD,y,W-PAD*2,feeH-24,18);cx.fillStyle=C.pl;cx.fill();
+  const lx=PAD+26,rx=W-PAD-26;
+  const line=(l,v,yy,big)=>{cx.textAlign='left';cx.fillStyle=big?C.text:C.muted;cx.font=font(big?700:500,big?22:20);cx.fillText(l,lx,yy);
+    cx.textAlign='right';cx.fillStyle=C.text;cx.font=font(700,big?34:22);cx.fillText(v,rx,yy);};
+  line('實際重量',`${(Math.round(f.weight*100)/100).toLocaleString()} KG`,y+44);
+  line('每公斤單價',f.clientPrice?money(f.clientPrice):'—',y+84);
+  cx.strokeStyle='rgba(75,70,67,.15)';cx.lineWidth=1;cx.beginPath();cx.moveTo(lx,y+108);cx.lineTo(rx,y+108);cx.stroke();
+  line('運費金額',money(f.clientAmount),y+154,true);
+  if(showPay&&f.clientStatus){
+    const paid=/已付|完成/.test(f.clientStatus);
+    cx.font=font(700,18);
+    const t=paid?'已付款':f.clientStatus,tw=cx.measureText(t).width+40;
+    rr(rx-tw,y+176,tw,36,18);cx.fillStyle=paid?C.gbg:C.sbg;cx.fill();
+    cx.fillStyle=paid?C.green:C.sand;cx.textAlign='center';cx.fillText(t,rx-tw/2,y+200);
+    cx.textAlign='left';cx.fillStyle=C.muted;cx.font=font(500,18);cx.fillText('付款狀態',lx,y+200);
+  }
+  y+=feeH;
+  // 頁尾
+  cx.fillStyle=C.hint;cx.font=font(400,16);cx.textAlign='center';
+  const now=new Date();
+  cx.fillText(`${now.getFullYear()}/${now.getMonth()+1}/${now.getDate()} 製表`,W/2,y+26);
+  return cv;
+}
 
 loadAll();
 </script>
