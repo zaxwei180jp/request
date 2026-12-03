@@ -515,12 +515,16 @@ function renderDetailReqAdd(){
   const wrap=document.getElementById('d_reqs_add_list');
   if(!wrap) return;
   const q=(document.getElementById('d_reqs_srch')?.value||'').toLowerCase();
+  // 跟新增出貨單一樣：只列「集貨中」的未關聯需求單；
+  // 原本就在這張出貨單、剛被移除的也列出來，方便加回去
+  const orig=new Set(records.find(x=>x._pageId===viewingId)?.reqIds||[]);
   const available=allReqsForDetail.filter(r=>{
     if(detailReqIds.includes(r._pageId)) return false;
+    if(!orig.has(r._pageId)&&r.ship!=='集貨中') return false;
     if(!q) return true;
     return ((r.label||'')+(r.client||'')+(r.name||'')).toLowerCase().includes(q);
   }).sort(byLabelDesc);
-  if(!available.length){wrap.innerHTML='<div style="text-align:center;color:var(--hint);padding:12px;font-size:13px">沒有可新增的需求單</div>';return;}
+  if(!available.length){wrap.innerHTML='<div style="text-align:center;color:var(--hint);padding:12px;font-size:13px">沒有集貨中的未關聯需求單</div>';return;}
   wrap.innerHTML=available.map(r=>`
     <div class="req-item" onclick="detailAddReq('${r._pageId}')" style="cursor:pointer">
       <div style="font-size:14px;font-weight:700;color:var(--purple)">${r.label}</div>
@@ -570,7 +574,7 @@ async function openDetail(pageId){
 
     // unlinked_reqs 格式：{id:pageId, label:RE001, name, client, ...}
     const freshNorm=Array.isArray(fresh)
-      ? fresh.map(x=>({_pageId:x.id,label:x.label||x.id.slice(0,8),name:x.name||'',client:x.client||'',estWeight:x.estWeight||0}))
+      ? fresh.map(x=>({_pageId:x.id,label:x.label||x.id.slice(0,8),name:x.name||'',client:x.client||'',estWeight:x.estWeight||0,ship:x.ship||''}))
       : [];
 
     // 合併：以完整 allReqs 為主，unlinked_reqs 不含已關聯的所以兩者聯集
