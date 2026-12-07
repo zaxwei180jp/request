@@ -413,7 +413,7 @@ async function saveNew(){
     if(d.id) markFresh('freight',d.id,true);
     showSaving('同步列表中…');
     await reloadUntil(reloadList,()=>d.id?records.some(x=>x._pageId===d.id):records.some(x=>x.id===body.freightId));
-    hideSaving();closeAdd();window.scrollTo(0,0);toast(`✅ ${body.freightId} 已新增`);
+    hideSaving();closeAdd();window.scrollTo(0,0);if(d.renamed) alert(`${body.freightId} 已經被用過了，這筆運費改存成 ${d.number}。`); else toast(`✅ ${d.number||body.freightId} 已新增`);
   }catch(e){hideSaving();toastErr('操作失敗',e);}
   btn.disabled=false;btn.textContent='新增到 Notion';
 }

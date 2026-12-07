@@ -436,13 +436,17 @@ async function saveNew(){
   };
   if(!body.packId){toast('請填寫包貨單編號');btn.disabled=false;btn.textContent='新增到 Notion';return;}
   try{
-    showSaving('新增中…');
+    showSaving(body.reqPageIds.length?`新增中（連結 ${body.reqPageIds.length} 筆需求單，請稍候）…`:'新增中…');
     const r=await fetch(API+'?action=pack_create',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});
     const d=await r.json();if(d.error)throw new Error(d.error);
     if(d.id) markFresh('pack',d.id,true);
     showSaving('同步列表中…');
     await reloadUntil(reloadList,()=>d.id?records.some(x=>x._pageId===d.id):records.some(x=>x.id===body.packId));
-    hideSaving();closeAdd();window.scrollTo(0,0);toast(`✅ ${body.packId} 已新增`);
+    hideSaving();closeAdd();window.scrollTo(0,0);
+    const num=d.number||body.packId;
+    if(d.failed?.length) warnFailed(d.failed,id=>unlinkedReqs.find(x=>x.id===id)?.label);
+    else if(d.renamed) alert(`${body.packId} 已經被用過了，這張出貨單改存成 ${num}。`);
+    else toast(`✅ ${num} 已新增`);
   }catch(e){hideSaving();toastErr('操作失敗',e);}
   btn.disabled=false;btn.textContent='新增到 Notion';
 }
@@ -638,17 +642,23 @@ async function saveDetail(){
     ship:document.getElementById('d_ship').dataset.val||'',
     note:document.getElementById('d_note').value.trim(),
     shipDate:document.getElementById('d_shipDate').value,
-    reqIds:detailReqIds,
+    // 發貨改成「完成」（或完成狀態下又加了需求單）時，才連動把需求單改成完成
+    reqIds:[],
   };
+  if(body.ship==='完成'&&(origRecord?.ship!=='完成'||addedIds.length)) body.reqIds=detailReqIds;
+  const failed=[];
   try{
-    showSaving('儲存中…');
-    const r=await fetch(`${API}?action=pack_update&id=${viewingId}`,{method:'PATCH',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});
-    const d=await r.json();if(d.error)throw new Error(d.error);
-    // 需求單有變更時同步 Notion 關聯
+    // 先處理需求單的增減，再存出貨單（這樣「完成」的連動會包含剛加入的需求單）
     if(addedIds.length||removedIds.length){
+      showSaving(`更新需求單（${addedIds.length+removedIds.length} 筆）…`);
       const rr=await fetch(`${API}?action=pack_update_reqs&id=${viewingId}`,{method:'PATCH',headers:{'Content-Type':'application/json'},body:JSON.stringify({reqIds:detailReqIds,addedIds,removedIds,packId:viewingId})});
       const dd=await rr.json();if(dd.error)throw new Error(dd.error);
+      failed.push(...(dd.failed||[]));
     }
+    showSaving(body.reqIds.length?`儲存中（連動 ${body.reqIds.length} 筆需求單）…`:'儲存中…');
+    const r=await fetch(`${API}?action=pack_update&id=${viewingId}`,{method:'PATCH',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});
+    const d=await r.json();if(d.error)throw new Error(d.error);
+    failed.push(...(d.failed||[]));
     markFresh('pack',viewingId);
     showSaving('同步列表中…');
     const wantReqs=[...detailReqIds].sort().join(',');
@@ -656,7 +666,9 @@ async function saveDetail(){
       const x=records.find(y=>y._pageId===viewingId);
       return !x||(_same(x.box,body.box)&&_same(x.seal,body.seal||x.seal)&&_same(x.ship,body.ship||x.ship)&&_same(x.note,body.note)&&[...(x.reqIds||[])].sort().join(',')===wantReqs);
     });
-    hideSaving();closeDetail();toast('✅ 已儲存');
+    hideSaving();closeDetail();
+    if(failed.length) warnFailed([...new Set(failed)],id=>reqMap[id]?.label||allReqsForDetail.find(x=>x._pageId===id)?.label);
+    else toast('✅ 已儲存');
   }catch(e){hideSaving();toastErr('操作失敗',e);}
   btn.disabled=false;btn.textContent='儲存';
 }
@@ -686,6 +698,8 @@ const BATCH_CFG={
     if(key==='ship'){const rec=records.find(x=>x._pageId===pid);body.reqIds=rec?.reqIds||[];}
     const res=await fetch(`${API}?action=pack_update&id=${pid}`,{method:'PATCH',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});
     const d=await res.json();if(d.error)throw new Error(d.error);
+    // 裡面的需求單有沒更新成功的，這張出貨單保持勾選，可以再送一次
+    if(d.failed?.length) throw new Error(`${d.failed.length} 筆需求單沒有更新成功`);
   },
   reload:reloadList,
   rerender:()=>renderList(),

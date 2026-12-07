@@ -725,7 +725,7 @@ async function saveNew(){
     if(d.id) markFresh('req',d.id,true);
     showSaving('同步列表中…');
     await reloadUntil(reloadList,()=>d.id?records.some(x=>x._pageId===d.id):records.some(x=>x.id===r.notionId));
-    hideSaving();closeAdd();window.scrollTo(0,0);toast('✅ 已新增');
+    hideSaving();closeAdd();window.scrollTo(0,0);if(d.renamed) alert(`${r.notionId} 已經被用過了，這張需求單改存成 ${d.number}。`); else toast('✅ 已新增');
   }catch(e){hideSaving();toastErr('新增失敗',e);}
   btn.disabled=false;btn.textContent='新增到 Notion';
 }

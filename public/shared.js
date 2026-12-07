@@ -333,3 +333,76 @@ function freshQS(kind) {
   const ids = _freshLoad().filter(x => x.kind === kind && x.exp > now).map(x => x.id).slice(-20);
   return ids.length ? '&fresh=' + encodeURIComponent(ids.join(',')) : '';
 }
+
+// ── 通行碼 ──────────────────────────────────────────────────────
+// 後端設定了 APP_PASSCODE 時，所有讀寫都要帶通行碼。
+// 第一次被要求時跳出輸入框，輸入後記在這支手機，之後不用再輸入。
+const PASS_KEY = 'app_pass_v1';
+let _passMem = '';
+function _getPass() { try { return localStorage.getItem(PASS_KEY) || _passMem; } catch (e) { return _passMem; } }
+function _setPass(v) { _passMem = v; try { localStorage.setItem(PASS_KEY, v); } catch (e) {} }
+let _passAsking = null;
+function askPass(wrong) {
+  if (_passAsking) return _passAsking;
+  _ensureUiStyles();
+  if (!document.getElementById('passStyles')) {
+    const st = document.createElement('style'); st.id = 'passStyles';
+    st.textContent = `#passMask{position:fixed;inset:0;z-index:20000;background:rgba(75,70,67,.45);display:flex;align-items:center;justify-content:center;padding:24px}
+.ps-box{background:var(--card);border-radius:20px;padding:26px 22px 20px;width:100%;max-width:340px;box-shadow:0 10px 40px rgba(75,70,67,.2)}
+.ps-t{font-size:19px;font-weight:700;color:var(--text);margin-bottom:6px}
+.ps-s{font-size:13px;color:var(--muted);margin-bottom:16px;line-height:1.5}
+.ps-s.err{color:var(--red)}
+.ps-in{width:100%;height:50px;border:1px solid var(--border2);border-radius:12px;padding:0 14px;font-size:18px;background:var(--bg);color:var(--text);outline:none}
+.ps-in:focus{border-color:var(--purple)}
+.ps-btn{width:100%;height:50px;margin-top:12px;border:none;border-radius:12px;background:var(--purple);color:#fff;font-size:16px;font-weight:700;cursor:pointer}`;
+    document.head.appendChild(st);
+  }
+  _passAsking = new Promise(resolve => {
+    const m = document.createElement('div');
+    m.id = 'passMask';
+    m.innerHTML = `<form class="ps-box"><div class="ps-t">請輸入通行碼</div>
+      <div class="ps-s${wrong ? ' err' : ''}">${wrong ? '通行碼不對，請再輸入一次。' : '輸入一次後，這支手機之後就不用再輸入。'}</div>
+      <input class="ps-in" type="password" autocomplete="current-password" required>
+      <button class="ps-btn" type="submit">確定</button></form>`;
+    document.body.appendChild(m);
+    const inp = m.querySelector('input');
+    setTimeout(() => inp.focus(), 50);
+    m.querySelector('form').addEventListener('submit', e => {
+      e.preventDefault();
+      const v = inp.value.trim();
+      if (!v) return;
+      _setPass(v);
+      m.remove();
+      _passAsking = null;
+      resolve();
+    });
+  });
+  return _passAsking;
+}
+// 所有呼叫後端的 fetch 自動帶上通行碼；被要求通行碼時先問再重送
+const _origFetch = window.fetch.bind(window);
+window.fetch = async function (input, init = {}) {
+  const url = typeof input === 'string' ? input : (input && input.url) || '';
+  if (!String(url).startsWith(API) && !String(url).includes('/api/notion')) return _origFetch(input, init);
+  const send = () => {
+    const h = new Headers(init.headers || {});
+    const p = _getPass();
+    if (p) h.set('X-App-Pass', p);
+    return _origFetch(input, { ...init, headers: h });
+  };
+  let res = await send();
+  for (let i = 0; i < 5 && res.status === 401; i++) {
+    const d = await res.clone().json().catch(() => ({}));
+    if (!d.needPass) break;
+    await askPass(i > 0 || !!_getPass());
+    res = await send();
+  }
+  return res;
+};
+
+// 更新需求單有失敗時，告訴使用者是哪幾筆
+function warnFailed(failed, labelOf, what = '需求單') {
+  if (!failed || !failed.length) return;
+  const names = failed.map(id => (labelOf && labelOf(id)) || id.slice(0, 8)).join('、');
+  alert(`有 ${failed.length} 筆${what}沒有更新成功：\n${names}\n\n請到 Notion 確認，或再儲存一次。`);
+}

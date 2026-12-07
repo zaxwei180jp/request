@@ -4,12 +4,14 @@ const NOTION_TOKEN   = process.env.NOTION_TOKEN;
 const DB_REQ         = process.env.NOTION_DATABASE_ID;
 // 自動去掉前後空白、換行、引號（貼上時常多帶）
 const _cleanToken = t => String(t || '').trim().replace(/^["'`]+|["'`]+$/g, '').trim();
-const RAW_PRODUCT_TOKEN = process.env.NOTION_TOKEN_PRODUCT || '';
-const PRODUCT_TOKEN  = _cleanToken(RAW_PRODUCT_TOKEN) || process.env.NOTION_TOKEN;
-const DB_SHIPTO      = '2fd5bfd83387803fbb46e3dca0ea739b';
-const DB_PACK        = '2fe5bfd83387801ebc35f492744f41e1';
-const DB_FREIGHT     = '3035bfd833878045bfedea25f1f5bab6';
-const DB_PRODUCT     = '413d80b35c5380abab3ddfd2b3fcbe26';   // 新商品資料庫（2026/11 更換）
+const PRODUCT_TOKEN  = _cleanToken(process.env.NOTION_TOKEN_PRODUCT) || process.env.NOTION_TOKEN;
+// 資料庫 ID：可以在 Vercel 環境變數設定，沒設定就用下面的預設值
+const DB_SHIPTO      = process.env.NOTION_DB_SHIPTO  || '2fd5bfd83387803fbb46e3dca0ea739b';
+const DB_PACK        = process.env.NOTION_DB_PACK    || '2fe5bfd83387801ebc35f492744f41e1';
+const DB_FREIGHT     = process.env.NOTION_DB_FREIGHT || '3035bfd833878045bfedea25f1f5bab6';
+const DB_PRODUCT     = process.env.NOTION_DB_PRODUCT || '413d80b35c5380abab3ddfd2b3fcbe26';   // 商品資料庫（2026/11 更換，在另一個帳號）
+// 通行碼：Vercel 環境變數 APP_PASSCODE。有設定時，沒帶正確通行碼的請求一律拒絕
+const APP_PASSCODE   = String(process.env.APP_PASSCODE || '').trim();
 // 商品資料庫欄位名稱（用名稱對應，不寫死欄位 ID）
 const PROD_F = { code: '商品編號', name: '商品名稱', price: '現場價錢', weight: '重量' };
 const prodText = p => (p?.rich_text || p?.title || []).map(t => t.plain_text).join('').trim();
@@ -56,7 +58,7 @@ const pHeaders = () => ({
 const cors = {
   'Access-Control-Allow-Origin': '*',
   'Access-Control-Allow-Methods': 'GET,POST,PATCH,DELETE,OPTIONS',
-  'Access-Control-Allow-Headers': 'Content-Type',
+  'Access-Control-Allow-Headers': 'Content-Type, X-App-Pass',
 };
 
 const json = (data, status = 200) =>
@@ -75,17 +77,108 @@ async function nFetch(url, opts, retries=3) {
 
 // ── Shared helpers ──────────────────────────────────────────────
 
+const sleep = ms => new Promise(r => setTimeout(r, ms));
+
+/**
+ * 更新多個頁面：每次最多 3 筆、每批至少間隔 1 秒（Notion 每秒約 3 次），
+ * 被擋下或網路錯誤會重試，最後回傳失敗的頁面 ID，讓前端可以告訴使用者。
+ * updates: [{ id, properties }]
+ */
+async function patchOne(u) {
+  for (let i = 0; i < 4; i++) {
+    try {
+      const res = await nFetch(`https://api.notion.com/v1/pages/${u.id}`, {
+        method: 'PATCH', headers: nHeaders(), body: JSON.stringify({ properties: u.properties }),
+      });
+      if (res.ok) return true;
+      if (res.status === 400 || res.status === 404) return false;   // 資料本身有問題，重試也沒用
+    } catch (e) {}
+    await sleep(700 * (i + 1));
+  }
+  return false;
+}
+async function patchPagesSeq(updates) {
+  const failed = [];
+  for (let k = 0; k < updates.length; k += 3) {
+    const t0 = Date.now();
+    const batch = updates.slice(k, k + 3);
+    const ok = await Promise.all(batch.map(patchOne));
+    ok.forEach((v, i) => { if (!v) failed.push(batch[i].id); });
+    const wait = 1000 - (Date.now() - t0);
+    if (k + 3 < updates.length && wait > 0) await sleep(wait);
+  }
+  return failed;
+}
+
+// 讀資料庫欄位設定（快取）：用欄位 ID 找到欄位名稱，篩選時用名稱最穩
+const _dbSchemaCache = {};
+async function dbSchema(dbId) {
+  if (!_dbSchemaCache[dbId]) {
+    const res = await nFetch(`https://api.notion.com/v1/databases/${dbId}`, { headers: nHeaders() });
+    const db = await res.json();
+    if (db.object === 'error') throw new Error(db.message);
+    _dbSchemaCache[dbId] = db.properties || {};
+  }
+  return _dbSchemaCache[dbId];
+}
+async function propName(dbId, id) {
+  const props = await dbSchema(dbId);
+  const dec = decodeURIComponent(id);
+  if (id === 'title') return Object.keys(props).find(k => props[k].type === 'title');
+  return Object.keys(props).find(k => props[k].id === id || decodeURIComponent(props[k].id) === dec);
+}
+
+/**
+ * 新增前確認編號沒被用過（例如兩台手機同時新增）。
+ * 被用過就自動往下跳一號，回傳實際可用的編號。
+ */
+async function uniqueTitle(dbId, title) {
+  if (!title) return title;
+  const tName = await propName(dbId, 'title');
+  if (!tName) return title;
+  const m = String(title).match(/^(.*?)(\d+)$/);
+  let cur = title;
+  for (let i = 0; i < 20; i++) {
+    const res = await nFetch(`https://api.notion.com/v1/databases/${dbId}/query`, {
+      method: 'POST', headers: nHeaders(),
+      body: JSON.stringify({ page_size: 1, filter: { property: tName, title: { equals: cur } } }),
+    });
+    const data = await res.json();
+    if (!data.results || !data.results.length) return cur;
+    if (!m) return cur;
+    const n = parseInt(m[2]) + i + 1;
+    cur = m[1] + String(n).padStart(m[2].length, '0');
+  }
+  return cur;
+}
+
 // Fetch all pages from a DB with pagination
-async function queryAll(dbId, sorts = [{ timestamp: 'created_time', direction: 'descending' }]) {
+// opts.filter：請 Notion 先篩選；opts.props：只讀這些欄位（欄位 ID），資料量小、速度快
+async function queryAll(dbId, sorts = [{ timestamp: 'created_time', direction: 'descending' }], opts = {}) {
   let results = [], cursor;
+  let qs = '';
+  if (opts.props?.length) {
+    qs = '?' + opts.props.map(id => 'filter_properties=' + encodeURIComponent(decodeURIComponent(id))).join('&');
+  }
   while (true) {
     const body = { page_size: 100, sorts };
+    if (opts.filter) body.filter = opts.filter;
     if (cursor) body.start_cursor = cursor;
-    const res = await nFetch(`https://api.notion.com/v1/databases/${dbId}/query`, {
+    const res = await nFetch(`https://api.notion.com/v1/databases/${dbId}/query${qs}`, {
       method: 'POST', headers: nHeaders(), body: JSON.stringify(body),
     });
     const data = await res.json();
-    if (!data.results) throw new Error(data.message || 'Query failed');
+    if (!data.results) {
+      // 只讀部分欄位失敗時，改回讀全部欄位
+      if (qs) return queryAll(dbId, sorts, { ...opts, props: null });
+      throw new Error(data.message || 'Query failed');
+    }
+    // 保險：要的欄位有任何一個沒回來（Notion 不認得欄位 ID），改回讀全部欄位
+    if (qs && !cursor && data.results.length) {
+      const got = data.results[0].properties || {};
+      const want = opts.props.filter(id => id !== 'title');
+      if (want.length && !want.every(id => prop(got, id))) return queryAll(dbId, sorts, { ...opts, props: null });
+    }
     results = results.concat(data.results);
     if (!data.has_more) break;
     cursor = data.next_cursor;
@@ -159,8 +252,8 @@ async function barcodeWriteProp(value) {
 function val(prop) {
   if (!prop) return null;
   switch (prop.type) {
-    case 'title':      return prop.title?.[0]?.plain_text || '';
-    case 'rich_text':  return prop.rich_text?.[0]?.plain_text || '';
+    case 'title':      return prop.title?.map(t => t.plain_text).join('') || '';
+    case 'rich_text':  return prop.rich_text?.map(t => t.plain_text).join('') || '';
     case 'number':     return prop.number ?? 0;
     case 'select':     return prop.select?.name || '';
     case 'status':     return prop.status?.name || '';
@@ -173,7 +266,7 @@ function val(prop) {
       const item = r?.array?.[0];
       if (!item) return '';
       if (item.type === 'date')       return item.date?.start || '';
-      if (item.type === 'rich_text')  return item.rich_text?.[0]?.plain_text || '';
+      if (item.type === 'rich_text')  return item.rich_text?.map(t => t.plain_text).join('') || '';
       if (item.type === 'number')     return item.number ?? 0;
       return '';
     }
@@ -222,8 +315,8 @@ async function fetchShiptoMap(ids) {
     const titleProp = Object.values(props).find(v => v.type === 'title');
     const nameProp  = Object.values(props).find(v => v.id === '~zOg');
     return {
-      code: titleProp?.title?.[0]?.plain_text || '',
-      name: nameProp?.rich_text?.[0]?.plain_text || '',
+      code: titleProp?.title?.map(t => t.plain_text).join('') || '',
+      name: nameProp?.rich_text?.map(t => t.plain_text).join('') || '',
     };
   });
 }
@@ -234,6 +327,13 @@ export default async function handler(req) {
   if (req.method === 'OPTIONS') return new Response(null, { status: 204, headers: cors });
   const url    = new URL(req.url);
   const action = url.searchParams.get('action');
+
+  // 通行碼檢查（有設定 APP_PASSCODE 才會啟用）
+  if (APP_PASSCODE) {
+    const given = String(req.headers.get('x-app-pass') || '').trim();
+    if (given !== APP_PASSCODE) return json({ error: '需要通行碼', needPass: true }, 401);
+  }
+  if (action === 'ping') return json({ ok: true });
 
   try {
 
@@ -260,21 +360,6 @@ export default async function handler(req) {
       }});
     }
 
-    // ── SHIPTO DEBUG ─────────────────────────────────────────────
-    if (action === 'shipto_debug') {
-      const results = await queryAll(DB_SHIPTO, []);
-      if (!results.length) return json({ error: 'no records' });
-      const props = results[0].properties || {};
-      // Return all property names, ids, types, and values
-      const debug = Object.entries(props).map(([name, v]) => ({
-        name,
-        id: v.id,
-        type: v.type,
-        value: v.type === 'number' ? v.number : v.type === 'title' ? v.title?.[0]?.plain_text : v.type === 'rich_text' ? v.rich_text?.[0]?.plain_text : '...',
-      }));
-      return json(debug);
-    }
-
     // ── SHIPTO LIST ──────────────────────────────────────────────
     if (action === 'shipto_list') {
       const results = await queryAll(DB_SHIPTO, []);
@@ -284,8 +369,8 @@ export default async function handler(req) {
         const nameP    = Object.values(props).find(v => v.id === '~zOg');
         const coShipP  = props['co_ship']  || Object.values(props).find(v => v.id === 'co_ship');
         const cusShipP = props['cus_ship'] || Object.values(props).find(v => v.id === 'cus_ship');
-        const code     = titleP?.title?.[0]?.plain_text || '';
-        const name     = nameP?.rich_text?.[0]?.plain_text || '';
+        const code     = titleP?.title?.map(t => t.plain_text).join('') || '';
+        const name     = nameP?.rich_text?.map(t => t.plain_text).join('') || '';
         return {
           id: page.id,
           code,
@@ -307,11 +392,8 @@ export default async function handler(req) {
           // 只 filter properties 裡有 id 的欄位，減少回傳資料量
         };
         if (cursor) body.start_cursor = cursor;
-        const res = await nFetch(`https://api.notion.com/v1/databases/${DB_REQ}/query`, {
-          method: 'POST', headers: nHeaders(), body: JSON.stringify(body),
-        });
-        const data = await res.json();
-        if (!data.results) throw new Error(data.message || 'Query failed');
+        const pages = await queryAll(DB_REQ, body.sorts, { props: ['lA%3A_', 'ZFWL', 'ko~P', 'cECx', 'cAk%5C'] });
+        const data = { results: pages, has_more: false };
         // 只保留統計需要的欄位
         for (const page of data.results) {
           const p = page.properties || {};
@@ -370,8 +452,8 @@ export default async function handler(req) {
         const titleP = Object.values(props).find(v => v.type === 'title');
         const nameP  = Object.values(props).find(v => v.id === '~zOg');
         shiptoMap[page.id] = {
-          code: titleP?.title?.[0]?.plain_text || '',
-          name: nameP?.rich_text?.[0]?.plain_text || '',
+          code: titleP?.title?.map(t => t.plain_text).join('') || '',
+          name: nameP?.rich_text?.map(t => t.plain_text).join('') || '',
         };
       }
 
@@ -379,7 +461,7 @@ export default async function handler(req) {
       const packIds = collectRelIds(results, 'R_%3D%3A');
       const packTitles = await batchFetchPages(packIds, page => {
         const titleP = Object.values(page.properties || {}).find(v => v.type === 'title');
-        return { label: titleP?.title?.[0]?.plain_text || '' };
+        return { label: titleP?.title?.map(t => t.plain_text).join('') || '' };
       });
 
       const mapped = results.map(page => {
@@ -391,7 +473,7 @@ export default async function handler(req) {
         const shiptoIds_= shiptoRel?.relation || [];
         return {
           _pageId:    page.id,
-          id:         g('yHX%7B') || Object.values(p).find(v => v.type==='title')?.title?.[0]?.plain_text || page.id.slice(0,8),
+          id:         g('yHX%7B') || Object.values(p).find(v => v.type==='title')?.title?.map(t => t.plain_text).join('') || page.id.slice(0,8),
           client:     g('A%3A%3Ei') || '',
           name:       g('Tcrm') || '',
           code:       g('%60AG%5B') || '',
@@ -425,6 +507,8 @@ export default async function handler(req) {
     // ── REQ CREATE ──────────────────────────────────────────────
     if (action === 'create') {
       const body = await req.json();
+      const asked = body.notionId;
+      if (body.notionId) body.notionId = await uniqueTitle(DB_REQ, body.notionId);
       const props = reqToProps(body);
       const res  = await fetch('https://api.notion.com/v1/pages', {
         method: 'POST', headers: nHeaders(),
@@ -432,7 +516,7 @@ export default async function handler(req) {
       });
       const data = await res.json();
       if (data.object === 'error') return json({ error: data.message }, 500);
-      return json({ ok: true, id: data.id });
+      return json({ ok: true, id: data.id, number: body.notionId, renamed: body.notionId !== asked });
     }
 
     // ── REQ UPDATE ──────────────────────────────────────────────
@@ -474,9 +558,9 @@ export default async function handler(req) {
         const weightP = Object.values(props).find(v => v.id === '%5ECer');
         return {
           id:        page.id,
-          label:     titleP?.title?.[0]?.plain_text || page.id.slice(0,8),
-          name:      nameP?.rich_text?.[0]?.plain_text || '',
-          client:    clientP?.rich_text?.[0]?.plain_text || '',
+          label:     titleP?.title?.map(t => t.plain_text).join('') || page.id.slice(0,8),
+          name:      nameP?.rich_text?.map(t => t.plain_text).join('') || '',
+          client:    clientP?.rich_text?.map(t => t.plain_text).join('') || '',
           estWeight: weightP?.number ?? 0,
         };
       });
@@ -484,7 +568,11 @@ export default async function handler(req) {
     }
 
     if (action === 'unlinked_reqs') {
-      const results = await queryAll(DB_REQ);
+      const [relName, shipName] = await Promise.all([propName(DB_REQ, 'R_%3D%3A'), propName(DB_REQ, 'ko~P')]);
+      const results = await queryAll(DB_REQ, undefined, relName && shipName ? { filter: { and: [
+        { property: relName, relation: { is_empty: true } },
+        { property: shipName, status: { equals: '集貨中' } },
+      ] } } : {});
       const unlinked = results.filter(page => {
         const p = prop(page.properties, 'R_%3D%3A');
         return !p?.relation?.length;
@@ -497,9 +585,9 @@ export default async function handler(req) {
         const weightP  = Object.values(props).find(v => v.id === '%5ECer');
         return {
           id:        page.id,
-          label:     titleP?.title?.[0]?.plain_text || page.id.slice(0,8),
-          name:      nameP?.rich_text?.[0]?.plain_text || '',
-          client:    clientP?.rich_text?.[0]?.plain_text || '',
+          label:     titleP?.title?.map(t => t.plain_text).join('') || page.id.slice(0,8),
+          name:      nameP?.rich_text?.map(t => t.plain_text).join('') || '',
+          client:    clientP?.rich_text?.map(t => t.plain_text).join('') || '',
           ship:      shipP?.status?.name || '',
           estWeight: weightP?.number ?? 0,
         };
@@ -565,8 +653,8 @@ export default async function handler(req) {
         const clientP = Object.values(props).find(v => v.id === 'A%3A%3Ei');
         const weightP = Object.values(props).find(v => v.id === '%5ECer');
         return {
-          label:     titleP?.title?.[0]?.plain_text || '',
-          client:    clientP?.rich_text?.[0]?.plain_text || '',
+          label:     titleP?.title?.map(t => t.plain_text).join('') || '',
+          client:    clientP?.rich_text?.map(t => t.plain_text).join('') || '',
           estWeight: weightP?.number ?? 0,
         };
       });
@@ -599,9 +687,9 @@ export default async function handler(req) {
       if (body.weight !== undefined) props['uStz']     = { number: Number(body.weight) || 0 };
       if (body.seal)                 props['m|yI']     = { status: { name: body.seal } };
       if (body.ship)                 props['yQKS']     = { status: { name: body.ship } };
-      if (body.arrive)               props['[~Wz']     = { date: { start: body.arrive } };
+      if (body.arrive   !== undefined) props['[~Wz']     = { date: body.arrive ? { start: body.arrive } : null };
       if (body.note     !== undefined) props['FuLG']      = { rich_text: [{ text: { content: body.note || '' } }] };
-      if (body.shipDate)               props['tH%5C%5D'] = { date: { start: body.shipDate } };
+      if (body.shipDate !== undefined) props['tH%5C%5D'] = { date: body.shipDate ? { start: body.shipDate } : null };
       const res = await fetch(`https://api.notion.com/v1/pages/${pageId}`, {
         method: 'PATCH', headers: nHeaders(), body: JSON.stringify({ properties: props }),
       });
@@ -609,21 +697,19 @@ export default async function handler(req) {
       if (data.object === 'error') return json({ error: data.message }, 500);
 
       // 發貨狀態改成「完成」時，把關聯的需求單發貨狀態也改成「完成」
+      let failed = [];
       if (body.ship === '完成' && body.reqIds?.length) {
-        await Promise.all(body.reqIds.map(reqId =>
-          nFetch(`https://api.notion.com/v1/pages/${reqId}`, {
-            method: 'PATCH', headers: nHeaders(),
-            body: JSON.stringify({ properties: { 'ko~P': { status: { name: '完成' } } } }),
-          })
-        ));
+        failed = await patchPagesSeq(body.reqIds.map(id => ({ id, properties: { 'ko~P': { status: { name: '完成' } } } })));
       }
 
-      return json({ ok: true });
+      return json({ ok: true, failed });
     }
 
     // ── PACK CREATE ──────────────────────────────────────────────
     if (action === 'pack_create') {
       const body  = await req.json();
+      const asked = body.packId;
+      if (body.packId) body.packId = await uniqueTitle(DB_PACK, body.packId);
       const props = {};
       if (body.packId)          props['title']  = { title: [{ text: { content: body.packId } }] };
       if (body.box)             props['llSb']   = { rich_text: [{ text: { content: body.box } }] };
@@ -642,18 +728,14 @@ export default async function handler(req) {
       const packPage = await res.json();
       if (packPage.object === 'error') return json({ error: packPage.message }, 500);
       // Write back to req pages: set pack relation + 發貨狀態 → 已出貨
+      let failed = [];
       if (body.reqPageIds?.length) {
-        await Promise.all(body.reqPageIds.map(reqId =>
-          fetch(`https://api.notion.com/v1/pages/${reqId}`, {
-            method: 'PATCH', headers: nHeaders(),
-            body: JSON.stringify({ properties: {
-              'R_%3D%3A': { relation: [{ id: packPage.id }] },
-              'ko~P': { status: { name: '已出貨' } },
-            }}),
-          })
-        ));
+        failed = await patchPagesSeq(body.reqPageIds.map(id => ({ id, properties: {
+          'R_%3D%3A': { relation: [{ id: packPage.id }] },
+          'ko~P': { status: { name: '已出貨' } },
+        } })));
       }
-      return json({ ok: true, id: packPage.id });
+      return json({ ok: true, id: packPage.id, number: body.packId, renamed: body.packId !== asked, failed });
     }
 
     // ── PACK UPDATE REQS ─────────────────────────────────────────
@@ -662,38 +744,26 @@ export default async function handler(req) {
       const body = await req.json();
       const { reqIds, addedIds, removedIds, packId } = body;
 
-      // Update pack's relation
-      await nFetch(`https://api.notion.com/v1/pages/${pageId}`, {
+      // 出貨單本身的需求單清單
+      const r0 = await nFetch(`https://api.notion.com/v1/pages/${pageId}`, {
         method: 'PATCH', headers: nHeaders(),
         body: JSON.stringify({ properties: { 'z}_K': { relation: reqIds.map(id=>({id})) } } }),
       });
+      if (!r0.ok) { const e = await r0.json().catch(() => ({})); return json({ error: e.message || '更新出貨單失敗' }, 500); }
 
-      // Update added reqs: set their pack relation to this pack
-      if (addedIds?.length) {
-        await Promise.all(addedIds.map(reqId =>
-          nFetch(`https://api.notion.com/v1/pages/${reqId}`, {
-            method: 'PATCH', headers: nHeaders(),
-            body: JSON.stringify({ properties: {
-              'R_%3D%3A': { relation: [{ id: packId }] },
-              'ko~P': { status: { name: '已出貨' } },
-            }}),
-          })
-        ));
-      }
+      // 新加入的：連到這張出貨單、改成已出貨；被移除的：拿掉連結、改回集貨中
+      const failed = await patchPagesSeq([
+        ...(addedIds || []).map(id => ({ id, properties: {
+          'R_%3D%3A': { relation: [{ id: packId || pageId }] },
+          'ko~P': { status: { name: '已出貨' } },
+        } })),
+        ...(removedIds || []).map(id => ({ id, properties: {
+          'R_%3D%3A': { relation: [] },
+          'ko~P': { status: { name: '集貨中' } },
+        } })),
+      ]);
 
-      // Update removed reqs: clear their pack relation
-      if (removedIds?.length) {
-        await Promise.all(removedIds.map(reqId =>
-          nFetch(`https://api.notion.com/v1/pages/${reqId}`, {
-            method: 'PATCH', headers: nHeaders(),
-            body: JSON.stringify({ properties: {
-              'R_%3D%3A': { relation: [] },
-            }}),
-          })
-        ));
-      }
-
-      return json({ ok: true });
+      return json({ ok: true, failed });
     }
 
     // ── UNLINKED PACKS (for freight create) ─────────────────────
@@ -713,8 +783,8 @@ export default async function handler(req) {
         const boxP   = Object.values(props).find(v => v.id === 'llSb');
         return {
           id:    page.id,
-          label: titleP?.title?.[0]?.plain_text || '',
-          box:   boxP?.rich_text?.[0]?.plain_text || '',
+          label: titleP?.title?.map(t => t.plain_text).join('') || '',
+          box:   boxP?.rich_text?.map(t => t.plain_text).join('') || '',
         };
       }).filter(r => r.label);
       return json(unlinked);
@@ -746,7 +816,7 @@ export default async function handler(req) {
         queryAll(DB_SHIPTO, []),
         batchFetchPages(packRelIds, page => {
           const titleP = Object.values(page.properties || {}).find(v => v.type === 'title');
-          return { label: titleP?.title?.[0]?.plain_text || '' };
+          return { label: titleP?.title?.map(t => t.plain_text).join('') || '' };
         }),
       ]);
 
@@ -757,8 +827,8 @@ export default async function handler(req) {
         const titleP = Object.values(props).find(v => v.type === 'title');
         const nameP  = Object.values(props).find(v => v.id === '~zOg');
         clientMap[page.id] = {
-          code: titleP?.title?.[0]?.plain_text || '',
-          name: nameP?.rich_text?.[0]?.plain_text || '',
+          code: titleP?.title?.map(t => t.plain_text).join('') || '',
+          name: nameP?.rich_text?.map(t => t.plain_text).join('') || '',
         };
       }
 
@@ -880,6 +950,8 @@ export default async function handler(req) {
     // ── FREIGHT CREATE ───────────────────────────────────────────
     if (action === 'freight_create') {
       const body  = await req.json();
+      const asked = body.freightId;
+      if (body.freightId) body.freightId = await uniqueTitle(DB_FREIGHT, body.freightId);
       const props = {};
       if (body.freightId)    props['title']    = { title: [{ text: { content: body.freightId } }] };
       if (body.packPageId)   props['Dj}q']     = { relation: [{ id: body.packPageId }] };
@@ -896,12 +968,14 @@ export default async function handler(req) {
       });
       const data = await res.json();
       if (data.object === 'error') return json({ error: data.message }, 500);
-      return json({ ok: true, id: data.id });
+      return json({ ok: true, id: data.id, number: body.freightId, renamed: body.freightId !== asked });
     }
 
     // ── REQ UNPAID（匯出未付款清單：讀全部需求單，不受列表只載入 100 筆的限制）──
     if (action === 'req_unpaid') {
-      const pages = await mergeFresh(await queryAll(DB_REQ), url, DB_REQ);
+      const payName = await propName(DB_REQ, 'ZFWL');
+      const base = await queryAll(DB_REQ, undefined, payName ? { filter: { property: payName, status: { equals: '未付款' } } } : {});
+      const pages = await mergeFresh(base, url, DB_REQ);
       const out = [];
       for (const page of pages) {
         const p = page.properties || {};
@@ -910,7 +984,7 @@ export default async function handler(req) {
         if (pay !== '未付款') continue;
         out.push({
           _pageId: page.id,
-          id:      g('yHX%7B') || Object.values(p).find(v => v.type === 'title')?.title?.[0]?.plain_text || '',
+          id:      g('yHX%7B') || Object.values(p).find(v => v.type === 'title')?.title?.map(t => t.plain_text).join('') || '',
           client:  g('A%3A%3Ei') || '',
           name:    g('Tcrm') || '',
           code:    g('%60AG%5B') || '',
@@ -931,9 +1005,9 @@ export default async function handler(req) {
     // ── STATS ALL（統計頁：一次讀全部需求單／出貨單／運費的精簡欄位）──
     if (action === 'stats_all') {
       const [reqPages, packPages, freightPages, shiptoPages] = await Promise.all([
-        queryAll(DB_REQ),
-        queryAll(DB_PACK, []),
-        queryAll(DB_FREIGHT),
+        queryAll(DB_REQ, undefined, { props: ['uF%3AY', 'A%3A%3Ei', '%5Dyoq', 'SAe%60', 'cAk%5C', 'X%3E%7BZ', 'lA%3A_', 'ZFWL', 'ko~P'] }),
+        queryAll(DB_PACK, [], { props: ['tH%5C%5D', 'uStz'] }),
+        queryAll(DB_FREIGHT, undefined, { props: ['JEQR', 'mar%5B', 'xmsH', 'ecPw', '%3FZZO', '%7CHtj', 'EmmN', 'NInZ'] }),
         queryAll(DB_SHIPTO, []),
       ]);
       const day = v => (v || '').slice(0, 10);
@@ -942,7 +1016,7 @@ export default async function handler(req) {
         const p = pg.properties || {};
         const t = Object.values(p).find(v => v.type === 'title');
         const n = Object.values(p).find(v => v.id === '~zOg');
-        clientMap[pg.id] = n?.rich_text?.[0]?.plain_text || t?.title?.[0]?.plain_text || '';
+        clientMap[pg.id] = n?.rich_text?.map(t => t.plain_text).join('') || t?.title?.map(t => t.plain_text).join('') || '';
       });
       const reqs = reqPages.map(page => {
         const p = page.properties || {};
@@ -983,49 +1057,6 @@ export default async function handler(req) {
     }
 
     // ── PRODUCT SEARCH ──────────────────────────────────────────
-    // ── PRODUCT DEBUG（檢查新商品資料庫連線與欄位）──────────────
-    if (action === 'product_debug') {
-      const out = { 資料庫ID: DB_PRODUCT, 使用的token: process.env.NOTION_TOKEN_PRODUCT ? 'NOTION_TOKEN_PRODUCT（商品專用）' : 'NOTION_TOKEN（跟需求單同一組）' };
-      // token 檢查（不顯示完整內容，只顯示開頭和長度）
-      if (RAW_PRODUCT_TOKEN) {
-        const raw = RAW_PRODUCT_TOKEN, t = PRODUCT_TOKEN;
-        out.token檢查 = {
-          開頭: t.slice(0, 4) + '…',
-          長度: t.length,
-          前後有空白或換行: raw !== raw.trim() ? '有（已自動去掉）' : '沒有',
-          有引號: /["'`]/.test(raw) ? '有（已自動去掉）' : '沒有',
-          中間有空白: /\s/.test(t) ? '有（這樣一定不對）' : '沒有',
-          格式: /^(ntn_|secret_)/.test(t) ? '開頭正確' : '開頭不是 ntn_ 或 secret_，可能複製錯了',
-          跟需求單token一樣: t === String(process.env.NOTION_TOKEN || '').trim() ? '一樣（要填商品帳號那組）' : '不一樣',
-        };
-      }
-      const r1 = await nFetch(`https://api.notion.com/v1/databases/${DB_PRODUCT}`, { headers: pHeaders() });
-      const db = await r1.json();
-      if (db.object === 'error') {
-        out.第1步_連線 = `失敗：${db.code} - ${db.message}`;
-        return json(out);
-      }
-      out.第1步_連線 = `成功（資料庫名稱：${db.title?.map(t => t.plain_text).join('') || '未命名'}）`;
-      out.第2步_欄位 = Object.entries(db.properties || {}).map(([n, v]) => `${JSON.stringify(n)}（${v.type}）`);
-      out.第3步_需要的欄位 = Object.fromEntries(Object.entries(PROD_F).map(([, n]) => {
-        const k = Object.keys(db.properties || {}).find(x => _norm(x) === _norm(n));
-        return [n, k ? `找到（${db.properties[k].type}）` : '找不到'];
-      }));
-      const r2 = await nFetch(`https://api.notion.com/v1/databases/${DB_PRODUCT}/query`, {
-        method: 'POST', headers: pHeaders(), body: JSON.stringify({ page_size: 3 }),
-      });
-      const q = await r2.json();
-      if (!q.results) { out.第4步_讀資料 = `失敗：${q.message}`; return json(out); }
-      out.第4步_讀資料 = q.results.length ? `成功，前 ${q.results.length} 筆：` : '資料庫是空的';
-      out.前幾筆 = q.results.map(pg => ({
-        商品編號: prodText(prodProp(pg.properties, PROD_F.code)),
-        商品名稱: prodText(prodProp(pg.properties, PROD_F.name)),
-        現場價錢: prodProp(pg.properties, PROD_F.price)?.number ?? null,
-        重量:     prodProp(pg.properties, PROD_F.weight)?.number ?? null,
-      }));
-      return json(out);
-    }
-
     if (action === 'product_search') {
       const code = url.searchParams.get('code') || '';
       if (!code) return json([]);
@@ -1058,7 +1089,7 @@ export default async function handler(req) {
         const props = page.properties || {};
         const titleP = Object.values(props).find(v => v.type === 'title');
         const displayP = Object.values(props).find(v => v.id === 'yHX%7B');
-        return displayP?.formula?.string || titleP?.title?.[0]?.plain_text || '';
+        return displayP?.formula?.string || titleP?.title?.map(t => t.plain_text).join('') || '';
       }).filter(Boolean);
       // Find RE numbers
       const nums = ids.map(id => { const m = id.match(/^RE(\d+)$/i); return m ? parseInt(m[1]) : null; }).filter(n => n !== null).sort((a,b)=>a-b);
@@ -1077,7 +1108,7 @@ export default async function handler(req) {
         const weightP = Object.values(props).find(v => v.id === '%5ECer');
         const codeP   = Object.values(props).find(v => v.id === '%60AG%5B');
         const hasWeight = weightP?.number > 0;
-        const hasCode   = codeP?.rich_text?.[0]?.plain_text;
+        const hasCode   = codeP?.rich_text?.map(t => t.plain_text).join('');
         return hasCode && !hasWeight;
       });
 
@@ -1087,7 +1118,7 @@ export default async function handler(req) {
       const codeMap = {}; // code -> { weight }
       const codes = [...new Set(needsFill.map(page => {
         const codeP = Object.values(page.properties).find(v => v.id === '%60AG%5B');
-        return codeP?.rich_text?.[0]?.plain_text || '';
+        return codeP?.rich_text?.map(t => t.plain_text).join('') || '';
       }).filter(Boolean))];
 
       // 3. Query product DB for each code
@@ -1107,25 +1138,24 @@ export default async function handler(req) {
 
       // 4. Update each req page
       let updated = 0, skipped = 0;
-      await Promise.all(needsFill.map(async page => {
+      const todo = [];
+      needsFill.forEach(page => {
         const props = page.properties || {};
         const codeP  = Object.values(props).find(v => v.id === '%60AG%5B');
         const qtyP   = Object.values(props).find(v => v.id === 'Poce');
-        const code   = codeP?.rich_text?.[0]?.plain_text || '';
+        const code   = codeP?.rich_text?.map(t => t.plain_text).join('') || '';
         const qty    = qtyP?.number ?? 1;
         const unitW  = codeMap[code] ?? 0;
         if (!unitW) { skipped++; return; }
-        const estWeight = unitW * qty;
-        try {
-          await nFetch(`https://api.notion.com/v1/pages/${page.id}`, {
-            method: 'PATCH', headers: nHeaders(),
-            body: JSON.stringify({ properties: { '%5ECer': { number: estWeight } } }),
-          });
-          updated++;
-        } catch(e) { skipped++; }
-      }));
-
-      return json({ ok: true, updated, skipped, total: needsFill.length });
+        todo.push({ id: page.id, properties: { '%5ECer': { number: Math.round(unitW * qty * 100) / 100 } } });
+      });
+      const MAX = 45;   // 一次最多補 45 筆，避免超過 Vercel 的時間限制；剩下的再按一次
+      const now = todo.slice(0, MAX);
+      const failed = await patchPagesSeq(now);
+      updated = now.length - failed.length; skipped += failed.length;
+      const remaining = todo.length - now.length;
+      return json({ ok: true, updated, skipped, remaining, total: needsFill.length,
+        message: remaining ? `已補 ${updated} 筆，還有 ${remaining} 筆，請再執行一次` : undefined });
     }
 
     return json({ error: 'Unknown action' }, 400);
@@ -1145,12 +1175,13 @@ function reqToProps(r) {
   if (r.qty     !== undefined) p['Poce']     = { number:     Number(r.qty)   || 0 };
   if (r.price   !== undefined) p['UISe']     = { number:     Number(r.price) || 0 };
   if (r.quote   !== undefined) p['cAk\\']    = { number:     Number(r.quote) || 0 };
-  if (r.shop)                  p['SAe`']     = { select:     { name: r.shop   } };
+  // 送了空白就清空（undefined 代表沒送，不動）
+  if (r.shop   !== undefined)  p['SAe`']     = { select:     r.shop ? { name: r.shop } : null };
   if (r.shiptoPageId)          p['QUXO']     = { relation:   [{ id: r.shiptoPageId }] };
-  if (r.type)                  p[']yoq']     = { select:     { name: r.type   } };
-  if (r.attr)                  p['_o~{']     = { select:     { name: r.attr   } };
-  if (r.submit)                p['uF:Y']     = { date:       { start: r.submit } };
-  if (r.done)                  p['ExlH']     = { date:       { start: r.done   } };
+  if (r.type   !== undefined)  p[']yoq']     = { select:     r.type ? { name: r.type } : null };
+  if (r.attr   !== undefined)  p['_o~{']     = { select:     r.attr ? { name: r.attr } : null };
+  if (r.submit !== undefined)  p['uF:Y']     = { date:       r.submit ? { start: r.submit } : null };
+  if (r.done   !== undefined)  p['ExlH']     = { date:       r.done ? { start: r.done } : null };
   if (r.pay)                   p['ZFWL']     = { status:     { name: r.pay  } };
   if (r.ship)                  p['ko~P']     = { status:     { name: r.ship } };
   if (r.buy)                   p['lA:_']     = { status:     { name: r.buy  } };
