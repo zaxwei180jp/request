@@ -290,7 +290,7 @@ body{font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',sans-serif;backgrou
         <div class="fld"><label>委託人</label><input id="a_client" placeholder="姓名"></div>
         <div class="fld prod-wrap">
           <label>商品編號</label>
-          <input id="a_code" placeholder="輸入編號自動帶入" autocomplete="off" oninput="searchProduct(this.value)">
+          <input id="a_code" placeholder="輸入編號自動帶入" autocomplete="off" inputmode="numeric" pattern="[0-9]*" oninput="searchProduct(this.value)">
           <div class="prod-suggest" id="prodSuggest"></div>
         </div>
       </div>
@@ -761,7 +761,7 @@ function openDetail(pageId){
         <div class="df"><div class="df-l">需求單編號</div><input class="di" id="d_rid" value="${r.id||''}"></div>
         <div class="df"><div class="df-l">委託人</div><input class="di" id="d_client" value="${r.client||''}"></div>
         <div class="df full"><div class="df-l">商品名稱</div><input class="di" id="d_name" value="${r.name||''}"></div>
-        <div class="df"><div class="df-l">商品編號</div><input class="di" id="d_code" value="${r.code||''}"></div>
+        <div class="df"><div class="df-l">商品編號</div><input class="di" id="d_code" inputmode="numeric" pattern="[0-9]*" value="${r.code||''}"></div>
         <div class="df"><div class="df-l">商店</div>${msel('商店',r.shop,'d_shop')}</div>
         <div class="df"><div class="df-l">發貨客戶</div>${mshipto(r.shipto,'d_shipto')}</div>
         <div class="df"><div class="df-l">商品類型</div>${msel('商品類型',r.type,'d_type')}</div>
