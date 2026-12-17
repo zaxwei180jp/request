@@ -306,10 +306,10 @@ body{font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',sans-serif;backgrou
       <div class="sec">金額 & 數量</div>
       <div class="r2">
         <div class="fld"><label>數量</label><input id="a_qty" type="number" min="1" placeholder="1" oninput="autoQuote();autoWeight()"></div>
-        <div class="fld"><label>¥ 單價</label><input id="a_price" type="number" placeholder="0" oninput="autoQuote()"></div>
+        <div class="fld"><label>¥ 單價</label><input id="a_price" type="number" inputmode="numeric" pattern="[0-9]*" placeholder="0" oninput="autoQuote()"></div>
       </div>
-      <div class="fld"><label>報價</label><input id="a_quote" type="number" placeholder="選填"></div>
-      <div class="fld"><label>報價台幣 $</label><input id="a_twquote" type="number" placeholder="選填"></div>
+      <div class="fld"><label>報價</label><input id="a_quote" type="number" inputmode="numeric" pattern="[0-9]*" placeholder="選填"></div>
+      <div class="fld"><label>報價台幣 $</label><input id="a_twquote" type="number" inputmode="numeric" pattern="[0-9]*" placeholder="選填"></div>
       <div class="fld"><label>預估重量 (KG)</label><input id="a_estWeight" type="number" step="0.01" placeholder="自動帶入"></div>
       <div class="sec">狀態</div>
       <div class="r2">
