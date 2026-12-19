@@ -200,6 +200,9 @@ body{font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',sans-serif;backgrou
 .exp-acts button{height:48px;border-radius:12px;border:none;font-size:15px;font-weight:700;cursor:pointer}
 .exp-acts .p{background:var(--purple);color:#fff}
 .exp-acts .s{background:var(--bg2);color:var(--text)}
+.exp-tbl .exp-sec td{background:var(--pl);padding:8px 10px;border-bottom:none}
+.exp-tbl .exp-sec td b{font-size:14px;color:var(--text)}
+.exp-tbl .exp-sec td span{float:right;font-size:12px;color:var(--muted);font-variant-numeric:tabular-nums;margin-top:2px}
 .exp-dl{display:flex;align-items:center;justify-content:center;height:48px;margin-top:10px;border-radius:12px;background:var(--purple);color:#fff;font-weight:700;text-decoration:none}
 .exp-warn{font-size:12px;color:var(--red);background:var(--rbg);border-radius:10px;padding:8px 10px;margin-bottom:10px}
 </style>
@@ -983,6 +986,15 @@ function renderExportBar(){
 }
 function esc(s){return String(s??'').replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));}
 let _expRows=[];
+let _expSections=null;   // 群組匯出時依委託人分段：[{name, rows}]
+// 每段的小計文字：「3 筆 · ¥6,000 · $900」
+function expSubtotal(rows){
+  const q=expSumYen(rows),t=rows.reduce((s,r)=>s+(Number(r.twQuote)||0),0);
+  const parts=[`${rows.length} 筆`];
+  if(q||!t) parts.push('¥'+Math.round(q).toLocaleString());
+  if(t) parts.push('$'+Math.round(t).toLocaleString());
+  return parts.join(' · ');
+}
 const EXP_NOTE='＊ 有報價台幣的商品，日幣報價不列入合計';
 const _hasTw=r=>(Number(r.twQuote)||0)>0;
 // 日幣合計：有報價台幣的那筆不算
@@ -1003,9 +1015,18 @@ async function openExport(){
   // 依需求單號由小到大（舊的在前）
   const num=r=>parseInt(String(r.id).replace(/\D/g,''))||0;
   rows.sort((a,b)=>num(a)-num(b)||String(a.created).localeCompare(String(b.created)));
-  _expRows=rows;
   const q=document.getElementById('srchInput').value.trim();
   const grp=groupOfQuery(q);
+  _expSections=null;
+  if(grp){
+    // 依群組設定的順序（老爸、老母、Raymond、Eva）分段，名字用資料裡實際寫的
+    const order=k=>{const i=grp.names.indexOf(k);return i<0?99:i;};
+    const map={};
+    rows.forEach(r=>{const k=_cn(r.client);(map[k]=map[k]||{name:r.client||'（未填）',rows:[]}).rows.push(r);});
+    _expSections=Object.entries(map).sort((a,b)=>order(a[0])-order(b[0])).map(([,v])=>v);
+    rows.splice(0,rows.length,..._expSections.flatMap(x=>x.rows));
+  }
+  _expRows=rows;
   const clients=[...new Set(rows.map(r=>r.client).filter(Boolean))];
   document.getElementById('expTitle').textContent=(grp?grp.title+' ':clients.length===1?clients[0]+' ':'')+'未付款清單';
   const sumQ=expSumYen(rows);
@@ -1019,7 +1040,7 @@ async function openExport(){
     <div class="exp-meta">共 ${rows.length} 筆 · ${new Date().toLocaleDateString('zh-TW')} 匯出</div>
     <table class="exp-tbl">
       <thead><tr><th class="sn">#</th><th>商品名稱</th><th class="n">數量</th><th class="n">報價</th><th class="n">報價台幣</th></tr></thead>
-      <tbody>${rows.map((r,i)=>`<tr><td class="sn">${i+1}</td><td>${esc(r.name)}</td><td class="n">${Number(r.qty)||''}</td><td class="n"${_hasTw(r)?' style="color:var(--hint)"':''}>${yen(Number(r.quote)||0)}${_hasTw(r)?'＊':''}</td><td class="n">${twd(Number(r.twQuote)||0)}</td></tr>`).join('')}</tbody>
+      <tbody>${rows.map((r,i)=>`${_expSections?(()=>{const sec=_expSections.find(x=>x.rows[0]===r);return sec?`<tr class="exp-sec"><td colspan="5"><b>${esc(sec.name)}</b><span>${expSubtotal(sec.rows)}</span></td></tr>`:'';})():''}<tr><td class="sn">${i+1}</td><td>${esc(r.name)}</td><td class="n">${Number(r.qty)||''}</td><td class="n"${_hasTw(r)?' style="color:var(--hint)"':''}>${yen(Number(r.quote)||0)}${_hasTw(r)?'＊':''}</td><td class="n">${twd(Number(r.twQuote)||0)}</td></tr>`).join('')}</tbody>
       <tfoot><tr><td></td><td>合計</td><td class="n">${rows.reduce((s,r)=>s+(Number(r.qty)||0),0)}</td><td class="n">${yen(sumQ)}</td><td class="n">${twd(sumT)}</td></tr></tfoot>
     </table>
     ${rows.some(_hasTw)?`<div class="exp-meta" style="margin-top:8px">${EXP_NOTE}</div>`:''}
@@ -1036,7 +1057,8 @@ async function copyExport(){
   const title=document.getElementById('expTitle').textContent;
   const lines=rows.map((r,i)=>{
     const tw=Number(r.twQuote)||0;
-    return `${i+1}. ${r.name}\n   數量 ${Number(r.qty)||0}｜報價 ¥${Math.round(Number(r.quote)||0).toLocaleString()}${tw?'（不列入合計）':''}${tw?`｜台幣 $${Math.round(tw).toLocaleString()}`:''}`;
+    const sec=_expSections?.find(x=>x.rows[0]===r);
+    return `${sec?`${i?'\n':''}■ ${sec.name}（${expSubtotal(sec.rows)}）\n`:''}${i+1}. ${r.name}\n   數量 ${Number(r.qty)||0}｜報價 ¥${Math.round(Number(r.quote)||0).toLocaleString()}${tw?'（不列入合計）':''}${tw?`｜台幣 $${Math.round(tw).toLocaleString()}`:''}`;
   });
   const sumQ=expSumYen(rows);
   const sumT=rows.reduce((s,r)=>s+(Number(r.twQuote)||0),0);
@@ -1071,10 +1093,11 @@ function drawExportCanvas(rows,title){
     return out;
   };
   const LH=32, ROWPAD=16;
-  const items=rows.map(r=>({r,lines:wrap(r.name)}));
+  const items=rows.map(r=>({r,lines:wrap(r.name),sec:_expSections?.find(x=>x.rows[0]===r)||null}));
+  const SECH=54;
   const noteH=rows.some(_hasTw)?40:0;
   const headH=150, thH=50, footH=70, bottomH=44+noteH;
-  const bodyH=items.reduce((s,it)=>s+it.lines.length*LH+ROWPAD*2,0);
+  const bodyH=items.reduce((s,it)=>s+it.lines.length*LH+ROWPAD*2+(it.sec?SECH:0),0);
   const H=headH+thH+bodyH+footH+bottomH;
   cv.width=W*S;cv.height=H*S;cx.scale(S,S);
   cx.fillStyle=C.bg;cx.fillRect(0,0,W,H);
@@ -1098,6 +1121,13 @@ function drawExportCanvas(rows,title){
   const yen=n=>'¥'+Math.round(n).toLocaleString();
   const twd=n=>n?'$'+Math.round(n).toLocaleString():'';
   items.forEach((it,i)=>{
+    if(it.sec){
+      // 分段標題：委託人名字＋小計
+      rr(PAD,y+8,W-PAD*2,SECH-12,12);cx.fillStyle=C.pl;cx.fill();
+      cx.fillStyle=C.text;cx.font=font(700,22);cx.textAlign='left';cx.fillText(it.sec.name,PAD+18,y+SECH/2+10);
+      cx.fillStyle=C.muted;cx.font=font(500,18);cx.textAlign='right';cx.fillText(expSubtotal(it.sec.rows),W-PAD-18,y+SECH/2+9);
+      y+=SECH;
+    }
     const r=it.r, top=y+ROWPAD, base=top+24;
     cx.font=font(500,20);cx.fillStyle=C.muted;cx.textAlign='center';cx.fillText(String(i+1),colSn,base);
     cx.font=font(500,22);cx.fillStyle=C.text;cx.textAlign='left';
@@ -1108,7 +1138,7 @@ function drawExportCanvas(rows,title){
     else cx.fillText(yen(Number(r.quote)||0),colQ,base);
     cx.fillText(twd(Number(r.twQuote)||0),colT,base);
     y+=it.lines.length*LH+ROWPAD*2;
-    if(i<items.length-1){cx.strokeStyle='rgba(75,70,67,.07)';cx.lineWidth=1;cx.beginPath();cx.moveTo(PAD,y);cx.lineTo(W-PAD,y);cx.stroke();}
+    if(i<items.length-1&&!items[i+1].sec){cx.strokeStyle='rgba(75,70,67,.07)';cx.lineWidth=1;cx.beginPath();cx.moveTo(PAD,y);cx.lineTo(W-PAD,y);cx.stroke();}
   });
   // 合計
   cx.strokeStyle=C.line;cx.lineWidth=1.5;cx.beginPath();cx.moveTo(PAD,y);cx.lineTo(W-PAD,y);cx.stroke();
