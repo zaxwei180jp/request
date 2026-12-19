@@ -470,18 +470,26 @@ function clearSearch(){
   renderAll();
 }
 
-function baseFiltered(src=records){
+// 匯出未付款時算在一起的委託人（不分大小寫）
+const CLIENT_GROUPS=[
+  {title:'老爸・老母・Raymond・Eva',names:['老爸','老母','raymond','eva']},
+];
+const _cn=s=>String(s||'').trim().toLowerCase();
+// 搜尋字是群組裡任何一個人的名字時，回傳那個群組
+function groupOfQuery(q){q=_cn(q);if(!q)return null;return CLIENT_GROUPS.find(g=>g.names.includes(q))||null;}
+function baseFiltered(src=records,opts={}){
   const q=document.getElementById('srchInput').value.toLowerCase();
+  const grp=opts.group?groupOfQuery(q):null;
   return src.filter(r=>{
-    const mQ=!q||(r.id+r.client+r.name+r.code+r.shop).toLowerCase().includes(q);
+    const mQ=grp?grp.names.includes(_cn(r.client)):(!q||(r.id+r.client+r.name+r.code+r.shop).toLowerCase().includes(q));
     const mB=matchesFilter(statusFilters.buy,r.buy);
     const mP=matchesFilter(statusFilters.pay,r.pay);
     const mS=matchesFilter(statusFilters.ship,r.ship);
     return mQ&&mB&&mP&&mS;
   });
 }
-function filtered(src=records){
-  const base=baseFiltered(src);
+function filtered(src=records,opts={}){
+  const base=baseFiltered(src,opts);
   return base.filter(r=>{
     if(activeFilter==='buy_未開始') return r.buy==='未開始';
     if(activeFilter==='pay_未付款') return r.pay==='未付款'&&r.buy!=='缺貨'&&r.buy!=='不購買';
@@ -968,9 +976,10 @@ function renderExportBar(){
   if(!el)return;
   if(!unpaidFilterOn()){el.innerHTML='';return;}
   const q=document.getElementById('srchInput').value.trim();
+  const grp=groupOfQuery(q);
   el.innerHTML=`<div class="exp-bar"><button class="exp-btn" onclick="openExport()">
     <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
-    匯出${q?'「'+esc(q)+'」的':''}未付款清單</button></div>`;
+    匯出${grp?'「'+esc(grp.title)+'」的':q?'「'+esc(q)+'」的':''}未付款清單</button></div>`;
 }
 function esc(s){return String(s??'').replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));}
 let _expRows=[];
@@ -989,19 +998,21 @@ async function openExport(){
   }catch(e){hideSaving();toastErr('讀取失敗',e);return;}
   hideSaving();
   // 套用畫面上目前的所有篩選（搜尋的委託人、狀態標籤、上方統計卡）
-  const rows=filtered(all).filter(r=>r.pay==='未付款');
+  // 搜尋的是群組裡的人（例如老爸），就把整個群組算在一起
+  const rows=filtered(all,{group:true}).filter(r=>r.pay==='未付款');
   // 依需求單號由小到大（舊的在前）
   const num=r=>parseInt(String(r.id).replace(/\D/g,''))||0;
   rows.sort((a,b)=>num(a)-num(b)||String(a.created).localeCompare(String(b.created)));
   _expRows=rows;
   const q=document.getElementById('srchInput').value.trim();
+  const grp=groupOfQuery(q);
   const clients=[...new Set(rows.map(r=>r.client).filter(Boolean))];
-  document.getElementById('expTitle').textContent=(clients.length===1?clients[0]+' ':'')+'未付款清單';
+  document.getElementById('expTitle').textContent=(grp?grp.title+' ':clients.length===1?clients[0]+' ':'')+'未付款清單';
   const sumQ=expSumYen(rows);
   const sumT=rows.reduce((s,r)=>s+(Number(r.twQuote)||0),0);
   const yen=n=>'¥'+Math.round(n).toLocaleString();
   const twd=n=>n?'$'+Math.round(n).toLocaleString():'';
-  const warn=!q?'<div class="exp-warn">目前沒有搜尋委託人，清單會包含所有委託人的未付款需求單。</div>':
+  const warn=grp?`<div class="exp-meta">合併計算：${esc(clients.join('、')||grp.title)}</div>`:!q?'<div class="exp-warn">目前沒有搜尋委託人，清單會包含所有委託人的未付款需求單。</div>':
     (clients.length>1?`<div class="exp-warn">搜尋「${esc(q)}」符合了 ${clients.length} 位委託人：${esc(clients.join('、'))}</div>`:'');
   document.getElementById('expBody').innerHTML=rows.length?`
     ${warn}
